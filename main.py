@@ -36,6 +36,7 @@ from json_tools import format_json_best_effort
 from text_tool_dialog import TextToolDialog
 from text_transforms import TransformError, decode_base64_text, decode_url_component, encode_url_component
 from single_instance import SingleInstance, instance_key
+from qt_translations import install_qt_translation
 import note_history
 from note_disk_guard import DiskBaseline, DiskState, baseline_after_write, check_note_on_disk, conflict_copy_path, file_signature
 from testlog_archive import (
@@ -114,6 +115,8 @@ class MainWindow(ThemeMixin, PreviewMixin, TreeActionsMixin, QMainWindow):
         super().__init__()
         self.settings = QSettings("TestLog Editor", "TestLog Editor")
         self.current_language = self.settings.value("language", self._default_language(), type=str)
+        # Qt's own texts (the editor's right-click menu, standard buttons) in the same language.
+        install_qt_translation(self.current_language)
         self.editor_font_size = int(self.settings.value("editor_font_size", 12))
         self.theme_mode = self.settings.value("theme_mode", "light", type=str)
         self.indent_style = self._load_indent_style()
@@ -205,6 +208,7 @@ class MainWindow(ThemeMixin, PreviewMixin, TreeActionsMixin, QMainWindow):
             return
         self.current_language = language_code
         self.settings.setValue("language", language_code)
+        install_qt_translation(language_code)
         self._retranslate_ui()
 
     def _new_session(self, session_dir=None):
