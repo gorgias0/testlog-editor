@@ -409,6 +409,138 @@ def old_file_without_history_works():
     assert same_body(disk(path), window.editor.toPlainText())
 
 
+
+# The Version History window (Milestone 3)
+
+
+def history_rows():
+    hw = window.history_window
+    return [hw.version_list.item(row) for row in range(hw.version_list.count())]
+
+
+def row_stamps():
+    return [(item.data(main.Qt.ItemDataRole.UserRole) or (None,))[0] for item in history_rows()]
+
+
+def three_versions():
+    path = fresh()
+    open_note(path)
+    edit_and_save("one\n")
+    edit_and_save("two\n", minutes=11)
+    edit_and_save("three\n", minutes=11)
+    assert len(versions(path)) == 3, texts(path)
+    return path
+
+
+@scenario
+def window_lists_current_and_versions():
+    path = three_versions()
+    window.show_version_history()
+    hw = window.history_window
+    assert hw.isVisible()
+    rows = history_rows()
+    assert rows[0].text() == "Current", rows[0].text()
+    assert row_stamps()[1:] == [v.stamp for v in versions(path)], row_stamps()
+    pinned = [item.text() for item in rows if "before this session" in item.text()]
+    assert len(pinned) == 1 and row_stamps()[-1] == window._session_start_stamp, [i.text() for i in rows]
+    assert "Login tests" in hw.windowTitle()
+    assert not hw.restore_button.isEnabled(), "Current is selected: nothing to restore"
+    hw.select_stamp(versions(path)[-1].stamp)
+    assert hw.restore_button.isEnabled()
+    assert hw.text_view.toPlainText() == NOTE
+    assert hw.summary_label.text() == "3 lines were added since", hw.summary_label.text()
+
+
+@scenario
+def restore_puts_text_back_and_keeps_the_replaced_text():
+    path = three_versions()
+    window.show_version_history()
+    hw = window.history_window
+    replaced = window.editor.toPlainText()
+    tick(1)  # within ten minutes: the restore must keep a version anyway
+    hw.select_stamp(versions(path)[-1].stamp)
+    hw.restore_button.click()
+    assert window.editor.toPlainText() == NOTE
+    assert disk(path) == NOTE, "the restored text was not saved"
+    assert texts(path)[0] == replaced, "the replaced text was not kept as a version"
+    assert row_stamps()[1] == versions(path)[0].stamp, "the window did not show the new version"
+    assert "Ctrl+Z" in window.statusBar().currentMessage()
+
+
+@scenario
+def ctrl_z_undoes_a_restore():
+    path = three_versions()
+    window.show_version_history()
+    before = window.editor.toPlainText()
+    window.history_window.select_stamp(versions(path)[-1].stamp)
+    window.history_window.restore_button.click()
+    assert window.editor.toPlainText() == NOTE
+    window.editor.undo()
+    assert window.editor.toPlainText() == before, "one Ctrl+Z did not bring the text back"
+
+
+@scenario
+def restore_brings_back_images():
+    clear_workspace()
+    images = os.path.join(SCRATCH, "seed_images")
+    os.makedirs(images, exist_ok=True)
+    with open(os.path.join(images, "shot.png"), "wb") as f:
+        f.write(b"\x89PNG fake")
+    with_image = NOTE + "![shot](images/shot.png)\n"
+    path = os.path.join(WORKSPACE, "With image.testlog")
+    write_testlog_archive(path, with_image, images)
+    open_note(path)
+    cursor = window.editor.textCursor()
+    cursor.select(QTextCursor.SelectionType.Document)
+    cursor.insertText(NOTE + "no image any more\n")
+    save()
+    import zipfile
+
+    assert "images/shot.png" in zipfile.ZipFile(path).namelist(), "an image a version links to was dropped"
+    window.show_version_history()
+    window.history_window.select_stamp(versions(path)[0].stamp)
+    window.history_window.restore_button.click()
+    assert "images/shot.png" in window.editor.toPlainText()
+    assert os.path.exists(os.path.join(window.images_dir, "shot.png"))
+    assert "images/shot.png" in zipfile.ZipFile(path).namelist()
+
+
+@scenario
+def history_from_the_sidebar_opens_the_note():
+    path = three_versions()
+    other = make("Other note")
+    open_note(other)
+    window.show_version_history(path)
+    assert window.current_file == path
+    assert row_stamps()[1:] == [v.stamp for v in versions(path)]
+
+
+@scenario
+def compare_fills_the_diff_window():
+    path = three_versions()
+    window.show_version_history()
+    window.history_window.select_stamp(versions(path)[-1].stamp)
+    window.history_window.compare_button.click()
+    assert window.diff_window is not None and window.diff_window.isVisible()
+    assert window.diff_window.pane_a.toPlainText() == NOTE
+    assert window.diff_window.pane_b.toPlainText() == window.editor.toPlainText()
+    window.diff_window.close()
+
+
+@scenario
+def window_follows_the_open_note():
+    path = three_versions()
+    window.show_version_history()
+    other = make("Other note")
+    open_note(other)
+    rows = history_rows()
+    assert [item.text() for item in rows] == ["Current", "No earlier versions yet"], [i.text() for i in rows]
+    assert "Other note" in window.history_window.windowTitle()
+    open_note(path)
+    assert row_stamps()[1:] == [v.stamp for v in versions(path)]
+    window.history_window.close()
+
+
 for function in SCENARIOS:
     DIALOGS.clear()
     tick(24 * 60)

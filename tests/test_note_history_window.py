@@ -31,6 +31,13 @@ SCENARIOS = [
     "conflict_copy_keeps_history",
     "failed_save_leaves_no_phantom_version",
     "old_file_without_history_works",
+    "window_lists_current_and_versions",
+    "restore_puts_text_back_and_keeps_the_replaced_text",
+    "ctrl_z_undoes_a_restore",
+    "restore_brings_back_images",
+    "history_from_the_sidebar_opens_the_note",
+    "compare_fills_the_diff_window",
+    "window_follows_the_open_note",
 ]
 
 

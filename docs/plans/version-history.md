@@ -19,7 +19,7 @@ How to see it working: open a note and type a line, wait for "Autosaved", close 
 - [x] (2026-12-24) Plan written after reading the save, open, reload, conflict and status/tags paths in `main.py`, `testlog_archive.py`, `diff_utils.py`, `diff_window.py` and `tests/_disk_conflict_driver.py`.
 - [x] (2026-12-24) Milestone 1: `note_history.py` (`stamp_for`, `parse_stamp`, `read_versions_from_dir`/`_archive`, `history_file_names`, `same_body`, `is_big_removal`, `should_record`, `add_version`, `versions_to_keep`, `prune_dir`, `referenced_images`); `write_testlog_archive(..., history_dir=None)` packs `history/` and the images only versions link to; 28 tests in `tests/test_note_history.py`; 288 passed.
 - [x] (2026-12-24) Milestone 2: `MainWindow.history_dir` (set in `_new_session`), `_session_start_stamp` and `_force_history_record` (set in `__init__`), `_history_now`, `_end_history_session` (called by `open_testlog` for a different note, `new_file`, `new_file_in_workspace`), `_record_history_version` (called by `_write_testlog` before the write, undone if the write fails); `write_testlog_archive(..., history_dir=self.history_dir)` for the note and for the "Use the other version" copy. 15 scenarios in `tests/_history_driver.py` / `tests/test_note_history_window.py`, all passing; nine bugs put back one at a time into a copy of the code were each caught. 303 passed.
-- [ ] Milestone 3: the Version History window, menu entries, restore and compare, Swedish strings, scenarios.
+- [x] (2026-12-24) Milestone 3: `history_window.py` (`VersionHistoryWindow`, `version_label`, `short_time`), File → Version History… and the note's right-click entry, `show_version_history`, `_refresh_history_window` (after opening a note, a new note, and each save of the open note), `_restore_version` (one undoable edit, forced version, saved at once), `_compare_version`; theme, font and language follow the main window; 16 Swedish strings. 7 more scenarios (22 in the history driver); four bugs put back were each caught. Screenshots in light, dark and Swedish sent to the user. 310 passed.
 - [ ] Milestone 4: documentation, packaged build check from the branch, optional independent review, retrospective.
 
 
@@ -63,6 +63,11 @@ How to see it working: open a note and type a line, wait for "Autosaved", close 
 - Decision: a save that removes a lot of text at once records the text it replaces right away, regardless of the ten-minute rule. "A lot" means at least 20 lines, or at least a third of the note's characters (and at least 200 characters), removed or replaced, measured on the text below the front matter with `difflib.SequenceMatcher` over lines.
   Rationale: between two ten-minute versions the user could still lose up to ten minutes of work by selecting a section and pasting over it, then typing on. A large removal in one save is the signature of that mistake. The thresholds keep ordinary editing (a few lines rewritten) from triggering it; the 200-character floor keeps tiny notes from triggering it on every edit.
   Date/Author: 2026-12-24 / the user, on Claude's suggestion.
+
+
+- Decision (Milestone 3): the pinned row is shown in bold with the suffix "· before this session" and a tooltip, not with a pin icon. The window summary counts both directions: lines of the version that are changed or removed now (highlighted) and lines added since (only in the current text, so not shown).
+  Rationale: the icons in `icons.py` are note and folder icons with a pin, which would read as "a pinned note" in a list of times; bold text is clearer. The first summary counted only the version's side and said "0 lines differ" for a version the current text had only added to, which was found in the screenshots.
+  Date/Author: 2026-12-24 / Claude.
 
 
 ## Outcomes & Retrospective
@@ -212,6 +217,13 @@ Milestone 2 (each line: a bug put back into a copy of the code, and the tests th
     copy without history: CAUGHT conflict_copy_keeps_history
     no rollback on failed save: CAUGHT failed_save_leaves_no_phantom_version
     pin not kept when pruning: CAUGHT session_start_is_kept_through_a_long_session, pin_ends_with_the_session, pin_survives_a_reload
+
+Milestone 3:
+
+    restore without keeping the replaced text: CAUGHT restore_puts_text_back_and_keeps_the_replaced_text
+    restore not undoable: CAUGHT ctrl_z_undoes_a_restore
+    window not following the note: CAUGHT window_follows_the_open_note
+    history images not packed: CAUGHT restore_brings_back_images, and two unit tests
 
 
 ## Interfaces and Dependencies
