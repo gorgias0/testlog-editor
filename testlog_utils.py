@@ -51,6 +51,21 @@ def is_valid_item_name(name):
     return name.split(".")[0].upper() not in WINDOWS_RESERVED_NAMES
 
 
+def default_note_name(folder, now):
+    """A name for a new note in `folder` from the time `now`, e.g. "2026-12-24 16.40".
+
+    Dots, not colons, between hour and minute: a colon is not allowed in Windows file names.
+    A taken name gets " (2)", " (3)"... so the suggestion can always be accepted as it is.
+    """
+    base = now.strftime("%Y-%m-%d %H.%M")
+    name = base
+    number = 2
+    while os.path.exists(os.path.join(folder, name + ".testlog")):
+        name = f"{base} ({number})"
+        number += 1
+    return name
+
+
 def normalize_testlog_status(status):
     normalized = (status or "").strip().lower()
     return normalized if normalized in TESTLOG_STATUS_OPTIONS else DEFAULT_TESTLOG_STATUS

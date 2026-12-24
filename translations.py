@@ -97,7 +97,7 @@ TRANSLATIONS = {
         "Select workspace": "Välj arbetsyta",
         "Select workspace first": "Välj arbetsyta först",
         "New file": "Ny fil",
-        "Filename (without .testlog):": "Filnamn (utan .testlog):",
+        "Name:": "Namn:",
         "New folder": "Ny mapp",
         "Folder name:": "Mappnamn:",
         "Open testlog": "Öppna testlog",

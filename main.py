@@ -2283,13 +2283,7 @@ class MainWindow(ThemeMixin, PreviewMixin, TreeActionsMixin, QMainWindow):
         if not self.workspace_dir:
             self.new_file()
             return
-        previous_file = self.current_file
         self.new_file_in_workspace()
-        if self.current_file and self.current_file != previous_file:
-            cursor = self.editor.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            self.editor.setTextCursor(cursor)
-            self.editor.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def new_file(self):
         if not self._flush_pending_changes():

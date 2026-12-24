@@ -3,12 +3,14 @@
 A mixin of MainWindow (main.py): its methods use the window through self. Each action has a
 dialog-free per-item core, a single-item wrapper and a bulk version (see AGENTS.md, Tree Actions)."""
 
+from datetime import datetime
 import logging
 import os
 from pathlib import Path
 import shutil
 
 from PySide6.QtCore import QItemSelectionModel, QPoint, Qt, QTimer
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLineEdit, QMenu, QMessageBox
 
 from archive_folder import archive_dir, ARCHIVE_DIR_NAME, LEGACY_ARCHIVE_DIR_NAMES
@@ -19,6 +21,7 @@ from testlog_utils import (
     get_testlog_status,
     get_testlog_tags,
     is_inside_folder,
+    default_note_name,
     is_valid_item_name,
     merge_testlog_tags,
     normalize_testlog_status,
@@ -396,7 +399,7 @@ class TreeActionsMixin:
         dialog = QInputDialog(self)
         dialog.setInputMode(QInputDialog.InputMode.TextInput)
         dialog.setWindowTitle(self._tr("Rename"))
-        dialog.setLabelText(self._tr("Filename (without .testlog):"))
+        dialog.setLabelText(self._tr("Name:"))
         dialog.setTextValue(current_name)
         dialog.resize(460, dialog.sizeHint().height())
         QTimer.singleShot(0, lambda: self._position_rename_dialog_cursor(dialog, current_name))
@@ -923,10 +926,16 @@ class TreeActionsMixin:
             return
         if not self._flush_pending_changes():
             return
+        target_dir = self._selected_directory_for_new_items()
         dialog = QInputDialog(self)
         dialog.setInputMode(QInputDialog.InputMode.TextInput)
         dialog.setWindowTitle(self._tr("New file"))
-        dialog.setLabelText(self._tr("Filename (without .testlog):"))
+        dialog.setLabelText(self._tr("Name:"))
+        # A date and time name, selected: Enter accepts it, typing replaces it.
+        dialog.setTextValue(default_note_name(target_dir, datetime.now()))
+        name_field = dialog.findChild(QLineEdit)
+        if name_field is not None:
+            QTimer.singleShot(0, name_field.selectAll)
         dialog.resize(460, dialog.sizeHint().height())
 
         if dialog.exec() != QInputDialog.DialogCode.Accepted:
@@ -937,7 +946,6 @@ class TreeActionsMixin:
             return
         if not self._check_item_name(name.strip(), self._tr("New file")):
             return
-        target_dir = self._selected_directory_for_new_items()
         path = os.path.join(target_dir, name.strip() + ".testlog")
         if os.path.exists(path):
             # Saving would replace the existing note's content.
@@ -951,8 +959,12 @@ class TreeActionsMixin:
         self.editor.setPlainText(set_testlog_status(f"# {name.strip()}\n", self.current_status))
         self.save_file()
         self._select_file_in_tree(path)
-        self.tree.setFocus()
         self.setWindowTitle(self._window_title(f"{name.strip()}.testlog"))
+        # Ready to type or paste below the heading.
+        cursor = self.editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self.editor.setTextCursor(cursor)
+        self.editor.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def new_folder_in_workspace(self):
         if not self.workspace_dir:
