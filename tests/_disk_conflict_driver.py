@@ -24,6 +24,23 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox, QWidget  
 import main  # noqa: E402
 from testlog_archive import read_testlog_raw_note_text, write_testlog_archive  # noqa: E402
 
+
+# Code moves between modules (docs/plans/split-main.md): a name replaced only on main would not
+# reach a method that now lives in a mixin module, so replace it wherever the app has it.
+APP_MODULES = ("main", "main_theme", "main_preview", "main_tree_actions")
+
+
+def patch_app_modules(name, value):
+    import importlib
+    import importlib.util
+
+    for module_name in APP_MODULES:
+        if module_name not in sys.modules and importlib.util.find_spec(module_name) is None:
+            continue
+        module = importlib.import_module(module_name)
+        if hasattr(module, name):
+            setattr(module, name, value)
+
 WORKSPACE = os.path.join(SCRATCH, "ws")
 os.makedirs(WORKSPACE, exist_ok=True)
 SETTINGS_FILE = os.path.join(SCRATCH, "settings.ini")
@@ -35,7 +52,7 @@ class ScratchSettings(QSettings):
         super().__init__(SETTINGS_FILE, QSettings.Format.IniFormat)
 
 
-main.QSettings = ScratchSettings
+patch_app_modules("QSettings", ScratchSettings)
 seed = ScratchSettings()
 seed.setValue("language", "en")
 seed.setValue("view_mode", "single")
@@ -76,8 +93,8 @@ class ScriptedInput(QInputDialog):
         return QInputDialog.DialogCode.Accepted
 
 
-main.QMessageBox = ScriptedBox
-main.QInputDialog = ScriptedInput
+patch_app_modules("QMessageBox", ScriptedBox)
+patch_app_modules("QInputDialog", ScriptedInput)
 
 NOTE = "---\nstatus: doing\n---\n# Login tests\n\nfirst line\n"
 
@@ -334,11 +351,11 @@ def change_while_opening_is_not_overwritten():
         write_elsewhere(target, "written during open\n")
         return result
 
-    main.extract_testlog_archive = extract_then_changed_elsewhere
+    patch_app_modules("extract_testlog_archive", extract_then_changed_elsewhere)
     try:
         window.open_testlog(path)
     finally:
-        main.extract_testlog_archive = original
+        patch_app_modules("extract_testlog_archive", original)
     window.note_watcher.removePaths(window.note_watcher.files())  # only the save-time check acts
     type_text(window, "mine\n")
     ANSWER["text"] = "Keep mine"

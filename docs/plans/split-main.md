@@ -19,7 +19,7 @@ How to see it working: the full test suite passes unchanged in what it checks (o
 - [x] (2026-12-24) Plan written after listing every class and every `MainWindow` method in `main.py` with its line number, the names the tests import or replace on `main`, and the dialog classes the standalone classes use (none).
 - [x] (2026-12-24) Milestone 1: `tests/test_module_names.py` checks the 23 app modules in the repository root plus a planted mistake (24 tests); it passes on the unchanged tree with an empty allow list, and finds a removed `import base64` in a copy of `main.py`.
 - [x] (2026-12-24) Milestone 2: `preview_support.py`, `editor.py`, `markdown_highlighter.py`, `sidebar_widgets.py`, `recent_files_switcher.py`, `fulltext_search_dialog.py`; `main.py` 7,139 → 5,043 lines. Moved with a scratch script that cuts whole definitions using `ast` and writes only the imports each module uses (`/tmp/claude-1000/s/556679989445/scratchpad/split/mover.py`; not committed). Test imports changed to the new modules. One non-move change: `is_inside_folder` (see `Decision Log`). Offscreen smoke run of note open, recent switcher, full-text search, Split view and save. 347 passed.
-- [ ] Milestone 3: move three areas of `MainWindow` into mixin modules.
+- [x] (2026-12-24) Milestone 3: both drivers patch through `patch_app_modules`; `main_theme.py` (`ThemeMixin`, 14 methods), `main_preview.py` (`PreviewMixin`, 36), `main_tree_actions.py` (`TreeActionsMixin`, 57); `class MainWindow(ThemeMixin, PreviewMixin, TreeActionsMixin, QMainWindow)`. `MainWindow`'s callables were identical before and after each mixin (634, 240 defined by the app). `main.py` 5,043 → 2,787 lines. Offscreen smoke run: open, Split view, save, dark and light theme, move, archive, Version History. 350 passed.
 - [ ] Milestone 4: documentation, packaged build check, optional independent review, retrospective.
 
 
@@ -55,6 +55,11 @@ How to see it working: the full test suite passes unchanged in what it checks (o
   Date/Author: 2026-12-24 / Claude.
 - Decision: the test drivers patch dialog classes on every app module that has them, through a small helper in each driver (`patch_app_modules(name, value)`, which sets the name on `main` and on each mixin module that defines it). Tests keep importing what they need, but from the new modules.
   Rationale: once tree actions move to their own module, its `rename_item` uses that module's `QInputDialog`, so patching only `main` would leave a real dialog in the scenario `rename_stops_when_the_save_is_declined`. Patching every module that has the name is simple and stays correct as more code moves.
+  Date/Author: 2026-12-24 / Claude.
+
+
+- Decision (Milestone 3): some methods stayed in `main.py` although they sit in the ranges named in `Context and Orientation`: `_show_modal_overlay`/`_hide_modal_overlay` (not styling), `_update_editor_counts` (word counts, not preview), `show_error` (used everywhere), and `_is_open_file` (used by the save path, which stays in `main.py`). The three `_sanitize_preview_*` methods went to `PreviewMixin` rather than `ThemeMixin`. The bases are listed in the order the mixins were made; no two of them define the same name, so the order does not matter.
+  Rationale: each mixin should hold one area; helpers the core save path uses stay with it.
   Date/Author: 2026-12-24 / Claude.
 
 
