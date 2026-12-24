@@ -135,6 +135,8 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 - `_write_testlog` calls `_record_history_version` before writing: it keeps the text being replaced when `note_history.should_record` says so (the session's first text change, ten minutes after the newest version, a big removal, or a restore), never for status- or tag-only saves. A failed write takes the new version back.
 - The session's start version (`_session_start_stamp`) is pinned until another note is opened, a new note is started or the app closes; a reload of the same note (`_reload_open_note`) keeps it. Pruning keeps the pinned version plus the newest others.
 - Older builds of the app drop the history when they save a note (they pack only `note.md` and images).
+- When an unedited open note is replaced on disk (sync, another program, an older build), the reload takes the new file's history and the session's old `history/` is discarded with its session folder. No unsaved text is lost, but versions that only this session had are gone; keep that in mind before changing the reload path.
+- `_record_history_version` must never stop the note from being saved: an `OSError` there is logged and the note is saved without a version. Pruning happens before the write, so a failed write puts the pruned versions back (`_undo_history_record`).
 - `tests/test_note_history.py` tests the rules; `tests/test_note_history_window.py` runs `tests/_history_driver.py` (same setup as the conflict driver; `_history_now` is patched to control time). Add a scenario there when changing how the open note is saved, opened or restored.
 
 ## Tree Actions

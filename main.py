@@ -4901,6 +4901,9 @@ class MainWindow(QMainWindow):
         window.set_versions(name, versions, self.editor.toPlainText(), pinned_stamp=self._session_start_stamp)
 
     def _restore_version(self, text, label=""):
+        # Save what was typed since the last autosave first, so it is in the version kept below.
+        if self._editor_has_unsaved_changes() and not self.save_file():
+            return
         if text == self.editor.toPlainText():
             return
         # The text being replaced is kept as a version on the save below, whatever the timing.
@@ -6330,20 +6333,21 @@ class MainWindow(QMainWindow):
                 # version's signature here would let the next save overwrite it unasked.
                 return self._resolve_disk_conflict(state, path, note_content)
             self._disk_baseline = baseline
-        recorded = None
+        recorded, pruned = None, []
         start_before = self._session_start_stamp
         if not force and self._is_open_file(path) and self._disk_baseline is not None:
-            recorded = self._record_history_version(self._disk_baseline.note_text, note_content)
+            try:
+                recorded, pruned = self._record_history_version(self._disk_baseline.note_text, note_content)
+            except OSError:
+                # Never let the history stop the note itself from being saved.
+                logger.warning("Could not keep a version of %s", path, exc_info=True)
+                self._undo_history_record(recorded, pruned, start_before)
+                recorded, pruned = None, []
         try:
             write_testlog_archive(path, note_content, self.images_dir, history_dir=self.history_dir)
         except BaseException:
-            # The note on disk is unchanged, so the version it would have replaced is not one.
-            if recorded:
-                try:
-                    os.remove(os.path.join(self.history_dir, recorded + ".md"))
-                except OSError:
-                    pass
-            self._session_start_stamp = start_before
+            # The note on disk is unchanged, so the history must be as it was before this save.
+            self._undo_history_record(recorded, pruned, start_before)
             raise
         self._force_history_record = False
         self._disk_baseline = baseline_after_write(path, note_content)
@@ -6391,12 +6395,26 @@ class MainWindow(QMainWindow):
             ):
                 # Unchanged since that version was kept, so it is the state before this session.
                 self._session_start_stamp = versions[0].stamp
-            return None
+            return None, []
         stamp = note_history.add_version(self.history_dir, previous_text, self._history_now())
         if self._session_start_stamp is None:
             self._session_start_stamp = stamp
-        note_history.prune_dir(self.history_dir, {self._session_start_stamp})
-        return stamp
+        pruned = note_history.prune_dir(self.history_dir, {self._session_start_stamp})
+        return stamp, pruned
+
+    def _undo_history_record(self, recorded, pruned, start_before):
+        # Puts the session's history/ back as it was before _record_history_version.
+        if recorded:
+            try:
+                os.remove(os.path.join(self.history_dir, recorded + ".md"))
+            except OSError:
+                pass
+        for version in pruned:
+            try:
+                note_history.write_version_file(self.history_dir, version.stamp, version.text)
+            except OSError:
+                logger.warning("Could not put back version %s", version.stamp, exc_info=True)
+        self._session_start_stamp = start_before
 
     def bring_to_front(self, activation_token=""):
         """Another launch of the app asked for this window (single_instance.py)."""

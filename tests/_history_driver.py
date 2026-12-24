@@ -410,6 +410,74 @@ def old_file_without_history_works():
 
 
 
+
+@scenario
+def failed_save_with_a_full_history_keeps_all_ten():
+    # Review finding 1: pruning before a write that then failed lost the oldest version.
+    path = fresh()
+    open_note(path)
+    edit_and_save("start\n")
+    for n in range(12):
+        edit_and_save(f"step {n}\n", minutes=11)
+    kept = [v.stamp for v in versions(path)]
+    assert len(kept) == MAX_VERSIONS
+    real = main.write_testlog_archive
+
+    def failing(*args, **kwargs):
+        raise OSError("disk full")
+
+    tick(11)
+    type_text("will fail\n")
+    main.write_testlog_archive = failing
+    try:
+        assert not window.save_file()
+    finally:
+        main.write_testlog_archive = real
+    assert [v.stamp for v in read_versions_from_dir(window.history_dir)] == kept, "the session history changed"
+    window.editor.undo()  # back to the saved text: the next save keeps no version
+    window.editor.document().setModified(True)
+    assert window.save_file()
+    assert [v.stamp for v in versions(path)] == kept, "a version was lost"
+
+
+@scenario
+def history_error_does_not_block_saving():
+    # Review finding 2: an error while keeping a version must not stop the note being saved.
+    path = fresh()
+    open_note(path)
+    real = main.note_history.add_version
+
+    def failing(*args, **kwargs):
+        raise OSError("temp folder full")
+
+    main.note_history.add_version = failing
+    try:
+        type_text("mine\n")
+        assert window.save_file(), "the note was not saved"
+    finally:
+        main.note_history.add_version = real
+    assert "mine" in disk(path)
+    assert window._session_start_stamp is None
+    edit_and_save("more\n", minutes=1)
+    assert len(versions(path)) == 1, "the next save should keep the start version"
+
+
+@scenario
+def restore_keeps_text_typed_just_before():
+    # Review finding 4: text typed in the last two seconds was in no version after a restore.
+    path = fresh()
+    open_note(path)
+    edit_and_save("one\n")
+    window.show_version_history()
+    tick(1)
+    type_text("typed just now\n")
+    window.history_window.select_stamp(versions(path)[-1].stamp)
+    window.history_window.restore_button.click()
+    assert window.editor.toPlainText() == NOTE
+    assert any("typed just now" in t for t in texts(path)), texts(path)
+    window.history_window.close()
+
+
 # The Version History window (Milestone 3)
 
 

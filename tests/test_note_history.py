@@ -69,7 +69,8 @@ def test_add_version_numbers_a_clash_and_reads_back_newest_first(tmp_path):
     first = add_version(history, "one", T0)
     second = add_version(history, "two", T0)
     third = add_version(history, "three\r\nwith crlf", T0 + timedelta(minutes=1))
-    assert (first, second) == ("20261224T091500Z", "20261224T091500Z-2")
+    # Same second: the second version gets the next second, so it still sorts as the newest.
+    assert (first, second) == ("20261224T091500Z", "20261224T091501Z")
     versions = read_versions_from_dir(history)
     assert [v.stamp for v in versions] == [third, second, first]
     assert versions[0].text == "three\r\nwith crlf"
@@ -290,6 +291,36 @@ def test_status_rewrite_of_a_closed_note_keeps_history(tmp_path):
     versions = read_versions_from_archive(str(path))
     assert [v.stamp for v in versions] == [stamp]
     assert versions[0].text == _note("# A\nold\n")
+
+
+def test_big_removal_check_is_fast_on_long_repetitive_notes():
+    # Review finding 3: a line diff took 1.5 s at 10,000 lines of logs, on every autosave.
+    import time
+
+    body = "".join(("\n" if i % 3 == 0 else ("---\n" if i % 3 == 1 else f"log line {i % 50}\n")) for i in range(30000))
+    before = _note(body)
+    after = _note(body.replace("log line 7\n", "log line seven\n", 5) + "more\n")
+    started = time.perf_counter()
+    assert not is_big_removal(before, after)
+    assert time.perf_counter() - started < 0.5
+
+
+def test_a_version_from_the_future_does_not_block_recording(tmp_path):
+    # Review finding 5: a wrong clock (here or on a synced computer) stamped a version later.
+    future = [_version(-60, _note("# A\nolder\n"))]
+    assert _record(future)
+    history = str(tmp_path / "history")
+    ahead = add_version(history, "from the future", T0 + timedelta(hours=1))
+    newer = add_version(history, "written now", T0)
+    assert [v.stamp for v in read_versions_from_dir(history)] == [newer, ahead], "the new version must be the newest"
+
+
+def test_prune_returns_what_it_deleted(tmp_path):
+    history = str(tmp_path / "history")
+    stamps = _fill(history, MAX_VERSIONS + 2)
+    removed = prune_dir(history)
+    assert [v.stamp for v in removed] == [stamps[1], stamps[0]]
+    assert removed[1].text == "version 0"
 
 
 def test_module_constants():

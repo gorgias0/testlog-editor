@@ -6,10 +6,10 @@ extract_testlog_archive unpacks) and write_testlog_archive packs them back. See
 docs/plans/version-history.md for the rules and why they are what they are.
 """
 
-import difflib
 import os
 import re
 import zipfile
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -110,18 +110,19 @@ def same_body(a, b):
 
 
 def is_big_removal(previous_text, new_text):
-    """True when going from previous_text to new_text removes or replaces a lot at once."""
+    """True when going from previous_text to new_text removes or replaces a lot at once.
+
+    Counts the lines of previous_text that new_text no longer has (as a multiset, so it runs in
+    linear time on every autosave, even for long pasted logs; a line diff was quadratic there).
+    A replaced line counts as removed; a line only moved elsewhere does not.
+    """
     old_lines = _body(previous_text).splitlines(keepends=True)
     new_lines = _body(new_text).splitlines(keepends=True)
-    removed_lines = 0
-    removed_chars = 0
-    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
-    for tag, i1, i2, _, _ in matcher.get_opcodes():
-        if tag in ("delete", "replace"):
-            removed_lines += i2 - i1
-            removed_chars += sum(len(line) for line in old_lines[i1:i2])
+    removed = Counter(old_lines) - Counter(new_lines)
+    removed_lines = sum(removed.values())
     if removed_lines >= BIG_REMOVAL_LINES:
         return True
+    removed_chars = sum(len(line) * count for line, count in removed.items())
     total_chars = sum(len(line) for line in old_lines)
     return removed_chars >= BIG_REMOVAL_MIN_CHARS and removed_chars * 3 >= total_chars
 
@@ -140,20 +141,36 @@ def should_record(versions, now, *, previous_text, new_text, session_started, fo
         return True
     if is_big_removal(previous_text, new_text):
         return True
-    return not versions or now - versions[0].saved_at >= RECORD_INTERVAL
+    if not versions:
+        return True
+    gap = now - versions[0].saved_at
+    # A version from "the future" (a wrong clock here or on a synced computer) must not stop
+    # versions from being kept until the clock catches up.
+    return gap >= RECORD_INTERVAL or gap < timedelta(0)
+
+
+def write_version_file(history_dir, stamp, text):
+    os.makedirs(history_dir, exist_ok=True)
+    with open(os.path.join(history_dir, stamp + ".md"), "w", encoding="utf-8", newline="") as f:
+        f.write(text)
 
 
 def add_version(history_dir, previous_text, now):
-    """Write previous_text as a new version; returns its stamp (the file name without .md)."""
-    os.makedirs(history_dir, exist_ok=True)
+    """Write previous_text as a new version; returns its stamp (the file name without .md).
+
+    The new version is always the newest: if the newest kept one is stamped later than now (a
+    wrong clock), the new one gets a stamp just after it, so order and pruning stay right.
+    """
+    existing = read_versions_from_dir(history_dir)
+    if existing and existing[0].saved_at >= now:
+        now = existing[0].saved_at + timedelta(seconds=1)
     base = stamp_for(now)
     stamp = base
     counter = 1
     while os.path.exists(os.path.join(history_dir, stamp + ".md")):
         counter += 1
         stamp = f"{base}-{counter}"
-    with open(os.path.join(history_dir, stamp + ".md"), "w", encoding="utf-8", newline="") as f:
-        f.write(previous_text)
+    write_version_file(history_dir, stamp, previous_text)
     return stamp
 
 
@@ -168,14 +185,19 @@ def versions_to_keep(versions, pinned=frozenset()):
 
 
 def prune_dir(history_dir, pinned=frozenset()):
+    """Delete the versions beyond MAX_VERSIONS; returns the deleted NoteVersions (so a caller
+    whose save then fails can put them back)."""
     versions = read_versions_from_dir(history_dir)
     keep = {version.stamp for version in versions_to_keep(versions, pinned)}
+    removed = []
     for version in versions:
         if version.stamp not in keep:
             try:
                 os.remove(os.path.join(history_dir, version.stamp + ".md"))
             except FileNotFoundError:
-                pass
+                continue
+            removed.append(version)
+    return removed
 
 
 def referenced_images(history_dir):
