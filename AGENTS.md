@@ -14,6 +14,7 @@ TestLog Editor is a small desktop Markdown editor built with PySide6. The main a
 
 - `main.py`: application entrypoint and almost all UI/editor behavior
 - `styles.py`: HTML/CSS used by the preview pane
+- `preview_view.py`: everything that needs Qt WebEngine (the preview's page class, web view security settings); imported only inside functions, see "Preview" below
 - `requirements.txt`: Python dependencies for running and packaging the app
 - `build.sh`: PyInstaller build script for local packaging
 - `testlog.spec`: PyInstaller build definition
@@ -105,6 +106,13 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 - Do not put style sheet margins on container widgets that lay out children: Qt moves the painted background but not the children (this made the Edit / Split / Preview switch look broken). Use a spacer widget or layout margins instead.
 - Check UI changes in both themes. Windows renders differently from Linux; the Windows Python in the Windows checkout can render the window with the native style without showing it (`Qt.WidgetAttribute.WA_DontShowOnScreen`), with `QSettings` redirected to a temporary `.ini` file so the real settings in the registry are untouched.
 
+## Preview
+
+- The preview is a `QWebEngineView` (Chromium), the slowest part of starting the app, so it is created the first time it is shown (Split, Preview, Ctrl+E) by `MainWindow._ensure_preview()`; until then `self.preview` is `None`. A launch in Edit mode never loads Qt WebEngine (`tests/test_lazy_preview.py` checks that `import main` does not).
+- Never import `PySide6.QtWebEngine*` or `preview_view` at the top of `main.py`; import `preview_view` inside the function that needs it (as `_ensure_preview`, `export_pdf` and `_show_preview_context_menu` do). `__main__` sets `Qt.AA_ShareOpenGLContexts` before the `QApplication`, which Qt requires for this late import.
+- Code that touches the preview checks `self.preview is None` (or runs only after `_ensure_preview`). `update_preview` only marks a hidden preview stale (`_preview_stale`); showing it renders it.
+- On its first page load the view swaps in an inner focus widget, which drops it out of the Tab order; `_on_preview_loaded` puts it back after the editor.
+
 ## Tree Actions
 
 - The file tree uses extended selection. `MainWindow._selected_tree_paths()` returns the visible selected items in on-screen order; `trash.top_level_paths` drops items inside a selected folder.
@@ -137,6 +145,7 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 ## Notes For Future Agents
 
 - Check the current git diff before editing; this repo may have local work in progress.
+- Always work on a branch, never commit directly to `main`. Before the first edit, create a branch from `main` named after the kind of change (`feature/<name>`, `fix/<name>`, `refactor/<name>`, as the existing branches do), and commit there. Merging into `main` is the user's decision.
 - Avoid deleting user files in the chosen workspace during testing.
 - If you add dependencies or commands, update both this file and `README.md`.
 - If you add dependencies make sure to update requirements.txt and testlog.spec if needed.

@@ -29,11 +29,8 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate, QStyleOptionViewItem, QCompleter, QAbstractItemView, QButtonGroup,
     QStackedWidget,
 )
-from PySide6.QtCore import Qt, QTimer, QDir, QMarginsF, QUrl, QSettings, QDate, QTime, QObject, Slot, Signal, QItemSelectionModel, QSize, QPoint, QFileInfo, QRect, QStringListModel
+from PySide6.QtCore import Qt, QCoreApplication, QTimer, QDir, QMarginsF, QUrl, QSettings, QDate, QTime, QObject, Slot, Signal, QItemSelectionModel, QSize, QPoint, QFileInfo, QRect, QStringListModel
 from PySide6.QtGui import QImage, QAction, QActionGroup, QPageLayout, QPageSize, QFont, QFontDatabase, QKeySequence, QTextCursor, QTextBlockFormat, QIntValidator, QShortcut, QColor, QTextCharFormat, QSyntaxHighlighter, QDesktopServices, QPainter, QPalette, QIcon, QPixmap
-from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWebEngineCore import QWebEngineContextMenuRequest, QWebEnginePage, QWebEngineSettings
-from PySide6.QtWebChannel import QWebChannel
 from markdown_it import MarkdownIt
 from styles import PREVIEW_STYLE
 from icons import (
@@ -1274,19 +1271,6 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         ])
 
 
-class PreviewPage(QWebEnginePage):
-    def acceptNavigationRequest(self, url, nav_type, is_main_frame):
-        if (
-            nav_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked
-            and url.scheme().lower() == "file"
-        ):
-            return False
-        if url.scheme().lower() not in {"", "about", "data", "file"}:
-            QDesktopServices.openUrl(url)
-            return False
-        return super().acceptNavigationRequest(url, nav_type, is_main_frame)
-
-
 class PreviewBridge(QObject):
     def __init__(self, copy_text_handler, checkbox_toggle_handler, parent=None):
         super().__init__(parent)
@@ -2274,6 +2258,10 @@ class MainWindow(QMainWindow):
         self._preview_base_url = QUrl()
         self._pending_preview_body_html = ""
         self._preview_shell_key = None
+        # The preview (Qt WebEngine, i.e. Chromium) is created when it is first shown; see
+        # _ensure_preview. While it is hidden, update_preview only marks it out of date.
+        self.preview = None
+        self._preview_stale = True
         self.fulltext_index = {}
         self.fulltext_indexing = False
         self.fulltext_index_progress = (0, 0)
@@ -2541,21 +2529,6 @@ class MainWindow(QMainWindow):
                 margin: 6px 8px;
             }}
         """
-
-    def _configure_web_view_security(self, web_view, *, allow_javascript=False):
-        settings = web_view.settings()
-        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, allow_javascript)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, False)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, False)
-        if hasattr(QWebEngineSettings.WebAttribute, "HyperlinkAuditingEnabled"):
-            settings.setAttribute(QWebEngineSettings.WebAttribute.HyperlinkAuditingEnabled, False)
-        if hasattr(settings, "setUnknownUrlSchemePolicy") and hasattr(QWebEngineSettings, "UnknownUrlSchemePolicy"):
-            settings.setUnknownUrlSchemePolicy(
-                QWebEngineSettings.UnknownUrlSchemePolicy.DisallowUnknownUrlSchemes
-            )
 
     def _sanitize_preview_url(self, value, attribute_name):
         # Network paths (//host/x or \\host\x) would make Windows contact a share and send the user's login.
@@ -2939,11 +2912,7 @@ class MainWindow(QMainWindow):
             self.diff_window.apply_theme(palette)
         if getattr(self, "text_tool_dialog", None) is not None:
             self.text_tool_dialog.apply_theme(palette)
-        if hasattr(self, "preview"):
-            self.preview.setStyleSheet(
-                f"background: {palette['panel_bg']}; border: none; border-left: 1px solid {palette['panel_border']};"
-            )
-            self.preview.page().setBackgroundColor(QColor(palette["panel_bg"]))
+        self._style_preview(palette)
         if hasattr(self, "toolbar_bold_action"):
             self._apply_toolbar_icons()
         self._style_status_pill()
@@ -3996,32 +3965,8 @@ class MainWindow(QMainWindow):
         self.editor_highlighter = MarkdownHighlighter(self.editor.document(), theme_mode=self.theme_mode)
         self._setup_find_bar()
 
-        self.preview = QWebEngineView()
-        self.preview.setPage(PreviewPage(self.preview))
-        self._configure_web_view_security(self.preview, allow_javascript=True)
-        self.preview.page().linkHovered.connect(self._show_preview_link_hover)
-        self.preview_channel = QWebChannel(self.preview.page())
-        self.preview_bridge = PreviewBridge(
-            self._copy_preview_text,
-            self.toggle_checkbox_from_preview,
-            self.preview,
-        )
-        self.preview_channel.registerObject("previewBridge", self.preview_bridge)
-        self.preview.page().setWebChannel(self.preview_channel)
-        self.preview.loadFinished.connect(self._on_preview_loaded)
-        self.preview.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.preview.customContextMenuRequested.connect(self._show_preview_context_menu)
-        self.preview_copy_action = QAction(self.preview)
-        self.preview_copy_action.setShortcut(QKeySequence.StandardKey.Copy)
-        self.preview_copy_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.preview_copy_action.triggered.connect(
-            lambda: self.preview.triggerPageAction(QWebEnginePage.WebAction.Copy)
-        )
-        self.preview.addAction(self.preview_copy_action)
-        self._load_preview_shell(force=True)
-
+        # The preview is added as the splitter's second widget by _ensure_preview when first shown.
         self.inner_splitter.addWidget(self.editor_panel)
-        self.inner_splitter.addWidget(self.preview)
         self.inner_splitter.setSizes([550, 550])
 
         self.outer_splitter.addWidget(sidebar)
@@ -4124,7 +4069,6 @@ class MainWindow(QMainWindow):
         self.btn_sort.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.tree.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.editor.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.preview.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         toolbar_widgets = [
             self.toolbar.widgetForAction(self.toolbar_bold_action),
@@ -4148,7 +4092,7 @@ class MainWindow(QMainWindow):
         self.tags_add_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         focus_chain.extend([
             self.sidebar_search, self.btn_new_file, self.btn_new_folder, self.btn_sort, self.tree,
-            self.status_combo, self.tags_add_button, self.tags_edit, self.editor, self.preview,
+            self.status_combo, self.tags_add_button, self.tags_edit, self.editor,
         ])
         for current_widget, next_widget in zip(focus_chain, focus_chain[1:]):
             self.setTabOrder(current_widget, next_widget)
@@ -4204,7 +4148,7 @@ class MainWindow(QMainWindow):
 
     def focus_editor_panel(self):
         # In preview-only mode the editor is hidden; go to the preview instead.
-        target = self.editor if self.editor.isVisible() else self.preview
+        target = self.editor if self.editor.isVisible() or self.preview is None else self.preview
         target.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _first_visible_tree_file(self):
@@ -4414,11 +4358,12 @@ class MainWindow(QMainWindow):
             return
         if self.editor_panel.isVisible():
             self.editor_panel.setVisible(False)
-            self.preview.setVisible(True)
+            self._ensure_preview().setVisible(True)
             self.update_preview()
         else:
             self.editor_panel.setVisible(True)
-            self.preview.setVisible(False)
+            if self.preview is not None:
+                self.preview.setVisible(False)
             self.editor.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self._sync_view_switch()
 
@@ -4426,7 +4371,7 @@ class MainWindow(QMainWindow):
         if enabled:
             self.view_mode = ViewMode.SPLIT
             self.editor_panel.setVisible(True)
-            self.preview.setVisible(True)
+            self._ensure_preview().setVisible(True)
             sizes = self.settings.value("inner_splitter_sizes")
             if sizes:
                 self.inner_splitter.restoreState(sizes)
@@ -4440,7 +4385,8 @@ class MainWindow(QMainWindow):
                 self.settings.setValue("inner_splitter_sizes", self.inner_splitter.saveState())
             self.view_mode = ViewMode.SINGLE
             self.editor_panel.setVisible(True)
-            self.preview.setVisible(False)
+            if self.preview is not None:
+                self.preview.setVisible(False)
         if self.action_split_view.isChecked() != enabled:
             self.action_split_view.setChecked(enabled)
         self.settings.setValue("view_mode", self.view_mode.value)
@@ -5899,8 +5845,64 @@ class MainWindow(QMainWindow):
         cursor = self.editor.textCursor()
         cursor.insertText(f"\n![{filename}](images/{filename})\n")
 
+    def _ensure_preview(self):
+        """Create the preview on first use. Loading Qt WebEngine (Chromium) is the slowest part of
+        starting the app, so a launch in Edit mode never does it."""
+        if self.preview is not None:
+            return self.preview
+        import preview_view
+
+        preview = preview_view.create_web_view(allow_javascript=True, page_class=preview_view.PreviewPage)
+        preview.page().linkHovered.connect(self._show_preview_link_hover)
+        self.preview_channel = preview_view.QWebChannel(preview.page())
+        self.preview_bridge = PreviewBridge(
+            self._copy_preview_text,
+            self.toggle_checkbox_from_preview,
+            preview,
+        )
+        self.preview_channel.registerObject("previewBridge", self.preview_bridge)
+        preview.page().setWebChannel(self.preview_channel)
+        preview.loadFinished.connect(self._on_preview_loaded)
+        preview.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        preview.customContextMenuRequested.connect(self._show_preview_context_menu)
+        self.preview_copy_action = QAction(preview)
+        self.preview_copy_action.setShortcut(QKeySequence.StandardKey.Copy)
+        self.preview_copy_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.preview_copy_action.triggered.connect(
+            lambda: preview.triggerPageAction(preview_view.copy_web_action())
+        )
+        preview.addAction(self.preview_copy_action)
+        preview.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # Hidden until the caller shows it, so adding it does not flash a second pane.
+        preview.setVisible(False)
+        self.preview = preview
+        self.inner_splitter.addWidget(preview)
+        self.setTabOrder(self.editor, preview)
+        self._style_preview(self._theme_palette())
+        self._preview_loaded = False
+        self._preview_shell_key = None
+        self._preview_stale = True
+        return preview
+
+    def _preview_shown(self):
+        # isHidden, not isVisible: view switching also runs before the window is shown.
+        return self.preview is not None and not self.preview.isHidden()
+
+    def _style_preview(self, palette):
+        if self.preview is None:
+            return
+        self.preview.setStyleSheet(
+            f"background: {palette['panel_bg']}; border: none; border-left: 1px solid {palette['panel_border']};"
+        )
+        self.preview.page().setBackgroundColor(QColor(palette["panel_bg"]))
+
     def update_preview(self):
         self.timer.stop()
+        if not self._preview_shown():
+            # Rendered when the preview is shown; no work for a hidden view while typing.
+            self._preview_stale = True
+            return
+        self._preview_stale = False
         source_max = self.editor.verticalScrollBar().maximum()
         self._pending_preview_scroll_ratio = 0.0 if source_max <= 0 else self.editor.verticalScrollBar().value() / source_max
         self._pending_preview_body_html = self._build_preview_body_html(interactive=True)
@@ -5975,11 +5977,16 @@ class MainWindow(QMainWindow):
     def _on_preview_loaded(self, ok):
         if not ok:
             return
+        # On its first load the view creates an inner widget as its focus proxy, which drops the
+        # preview out of the Tab order set in _ensure_preview; put it back after the editor.
+        self.setTabOrder(self.editor, self.preview)
         self._preview_loaded = True
         self._apply_preview_content()
         self._set_preview_scroll_ratio(self._pending_preview_scroll_ratio)
 
     def _set_preview_scroll_ratio(self, ratio):
+        if self.preview is None:
+            return
         clamped_ratio = max(0.0, min(1.0, ratio))
         self.preview.page().runJavaScript(
             "window.setPreviewScrollRatio(%f);" % clamped_ratio
@@ -6309,6 +6316,8 @@ class MainWindow(QMainWindow):
         return QUrl.fromLocalFile(os.path.join(self.session_dir, ""))
 
     def _load_preview_shell(self, force=False):
+        if self.preview is None:
+            return
         base_url = self._current_preview_base_url()
         shell_key = (base_url.toString(), self.theme_mode, self.current_language)
         if not force and self._preview_loaded and self._preview_base_url == base_url and self._preview_shell_key == shell_key:
@@ -6319,7 +6328,7 @@ class MainWindow(QMainWindow):
         self.preview.setHtml(self._build_preview_shell_html(theme_mode=self.theme_mode), base_url)
 
     def _apply_preview_content(self):
-        if not self._preview_loaded:
+        if self.preview is None or not self._preview_loaded:
             return
         content_json = json.dumps(self._pending_preview_body_html or "")
         self.preview.page().runJavaScript(
@@ -6549,13 +6558,12 @@ class MainWindow(QMainWindow):
 """
 
     def _show_preview_context_menu(self, pos):
+        import preview_view
+
         request = self.preview.lastContextMenuRequest()
         link_url = request.linkUrl() if request is not None else QUrl()
         has_link = link_url.isValid() and not link_url.isEmpty()
-        is_image = (
-            request is not None
-            and request.mediaType() == QWebEngineContextMenuRequest.MediaType.MediaTypeImage
-        )
+        is_image = preview_view.is_image_context_request(request)
 
         menu = QMenu(self)
         open_link_action = None
@@ -6577,9 +6585,9 @@ class MainWindow(QMainWindow):
         elif chosen == copy_link_action:
             QApplication.clipboard().setText(link_url.toString())
         elif chosen == copy_image_action:
-            self.preview.triggerPageAction(QWebEnginePage.WebAction.CopyImageToClipboard)
+            self.preview.triggerPageAction(preview_view.copy_image_web_action())
         elif chosen == copy_text_action:
-            self.preview.triggerPageAction(QWebEnginePage.WebAction.Copy)
+            self.preview.triggerPageAction(preview_view.copy_web_action())
 
     def _copy_preview_text(self, text):
         QApplication.clipboard().setText(text)
@@ -6669,9 +6677,10 @@ class MainWindow(QMainWindow):
         html = self._build_preview_html(theme_mode="light") + self._pdf_typography_assets()
         html = self._embed_images_as_base64(html)
 
+        import preview_view
+
         self._pdf_path = path
-        self._web_view = QWebEngineView()
-        self._configure_web_view_security(self._web_view)
+        self._web_view = preview_view.create_web_view()
         self._web_view.loadFinished.connect(self._on_page_loaded)
         self._web_view.setHtml(html, QUrl("about:blank"))
 
@@ -6700,6 +6709,9 @@ if __name__ == "__main__":
         except Exception:
             pass
 
+    # Qt WebEngine is imported late (when the preview is first shown); Qt requires this
+    # attribute to be set before the QApplication exists for that to work.
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setOrganizationName("TestLog Editor")
     app.setApplicationName("TestLog Editor")
