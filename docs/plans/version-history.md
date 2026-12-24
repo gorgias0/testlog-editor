@@ -18,7 +18,7 @@ How to see it working: open a note and type a line, wait for "Autosaved", close 
 
 - [x] (2026-12-24) Plan written after reading the save, open, reload, conflict and status/tags paths in `main.py`, `testlog_archive.py`, `diff_utils.py`, `diff_window.py` and `tests/_disk_conflict_driver.py`.
 - [x] (2026-12-24) Milestone 1: `note_history.py` (`stamp_for`, `parse_stamp`, `read_versions_from_dir`/`_archive`, `history_file_names`, `same_body`, `is_big_removal`, `should_record`, `add_version`, `versions_to_keep`, `prune_dir`, `referenced_images`); `write_testlog_archive(..., history_dir=None)` packs `history/` and the images only versions link to; 28 tests in `tests/test_note_history.py`; 288 passed.
-- [ ] Milestone 2: `MainWindow` records versions when it saves the open note; scenarios in the committed driver.
+- [x] (2026-12-24) Milestone 2: `MainWindow.history_dir` (set in `_new_session`), `_session_start_stamp` and `_force_history_record` (set in `__init__`), `_history_now`, `_end_history_session` (called by `open_testlog` for a different note, `new_file`, `new_file_in_workspace`), `_record_history_version` (called by `_write_testlog` before the write, undone if the write fails); `write_testlog_archive(..., history_dir=self.history_dir)` for the note and for the "Use the other version" copy. 15 scenarios in `tests/_history_driver.py` / `tests/test_note_history_window.py`, all passing; nine bugs put back one at a time into a copy of the code were each caught. 303 passed.
 - [ ] Milestone 3: the Version History window, menu entries, restore and compare, Swedish strings, scenarios.
 - [ ] Milestone 4: documentation, packaged build check from the branch, optional independent review, retrospective.
 
@@ -200,6 +200,18 @@ Milestone 1:
     28 passed in 0.07s
     $ python -m pytest -q
     288 passed in 16s
+
+Milestone 2 (each line: a bug put back into a copy of the code, and the tests that caught it):
+
+    record every save: CAUGHT autosaves_within_ten_minutes_add_nothing, ten_minutes_later_adds_one, ...
+    first save not special: CAUGHT reopening_counts_as_a_new_start, test_first_change_of_a_session_records
+    status-only saves recorded: CAUGHT status_change_records_nothing, ...
+    pin reset on reload: CAUGHT pin_survives_a_reload
+    big removals ignored: CAUGHT big_paste_keeps_a_version_at_once, ...
+    history dropped on save: CAUGHT first_save_keeps_the_text_from_before, ...
+    copy without history: CAUGHT conflict_copy_keeps_history
+    no rollback on failed save: CAUGHT failed_save_leaves_no_phantom_version
+    pin not kept when pruning: CAUGHT session_start_is_kept_through_a_long_session, pin_ends_with_the_session, pin_survives_a_reload
 
 
 ## Interfaces and Dependencies

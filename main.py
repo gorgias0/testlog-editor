@@ -12,7 +12,7 @@ import getpass
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from html import escape as html_escape
 from html.parser import HTMLParser
@@ -64,6 +64,7 @@ from json_tools import format_json_best_effort
 from text_tool_dialog import TextToolDialog
 from text_transforms import TransformError, decode_base64_text, decode_url_component, encode_url_component
 from single_instance import SingleInstance, instance_key
+import note_history
 from note_disk_guard import DiskBaseline, DiskState, baseline_after_write, check_note_on_disk, conflict_copy_path, file_signature
 from testlog_archive import (
     extract_testlog_archive,
@@ -2251,6 +2252,10 @@ class MainWindow(QMainWindow):
         self.workspace_dir = None
         self.text_tool_dialog = None
         self.diff_window = None
+        # Version history: the pinned start version of the open note's session, and a request
+        # (from restoring a version) to keep the next replaced text regardless of the timing rule.
+        self._session_start_stamp = None
+        self._force_history_record = False
         self.pinned_files = self._load_pinned_files()
         self.pinned_paths = set(self.pinned_files)
         self.current_status = DEFAULT_TESTLOG_STATUS
@@ -2608,6 +2613,8 @@ class MainWindow(QMainWindow):
             shutil.rmtree(previous_session, ignore_errors=True)
         self.images_dir = os.path.join(self.session_dir, "images")
         os.makedirs(self.images_dir, exist_ok=True)
+        # Earlier versions of the open note (note_history.py), unpacked from its history/ entries.
+        self.history_dir = os.path.join(self.session_dir, note_history.HISTORY_DIR)
         self._preview_loaded = False
         self._preview_base_url = QUrl()
         self._preview_shell_key = None
@@ -5753,6 +5760,7 @@ class MainWindow(QMainWindow):
             return
         self.current_file = path
         self._new_session()
+        self._end_history_session()
         self.current_status = DEFAULT_TESTLOG_STATUS
         self._set_status_combo(self.current_status)
         self.editor.setPlainText(set_testlog_status(f"# {name.strip()}\n", self.current_status))
@@ -6078,6 +6086,7 @@ class MainWindow(QMainWindow):
         self.editor.setPlainText(set_testlog_status("", self.current_status))
         self.current_file = None
         self._new_session()
+        self._end_history_session()
         self._watch_open_note()
         self.editor.document().setModified(False)
         self.update_preview()
@@ -6111,7 +6120,14 @@ class MainWindow(QMainWindow):
                 self.autosave_timer.start()
             return False
 
+        same_note = bool(self.current_file) and os.path.normcase(os.path.abspath(self.current_file)) == os.path.normcase(os.path.abspath(path))
         self._new_session(session_dir)
+        if not same_note:
+            self._end_history_session()
+        elif self._session_start_stamp and not os.path.exists(os.path.join(self.history_dir, self._session_start_stamp + ".md")):
+            # Reloaded with a history that no longer has our pinned version (saved elsewhere with
+            # its own history): the next text change records a new start version.
+            self._session_start_stamp = None
 
         self.current_status = DEFAULT_TESTLOG_STATUS
         self._set_status_combo(self.current_status)
@@ -6241,7 +6257,22 @@ class MainWindow(QMainWindow):
                 # version's signature here would let the next save overwrite it unasked.
                 return self._resolve_disk_conflict(state, path, note_content)
             self._disk_baseline = baseline
-        write_testlog_archive(path, note_content, self.images_dir)
+        recorded = None
+        start_before = self._session_start_stamp
+        if not force and self._is_open_file(path) and self._disk_baseline is not None:
+            recorded = self._record_history_version(self._disk_baseline.note_text, note_content)
+        try:
+            write_testlog_archive(path, note_content, self.images_dir, history_dir=self.history_dir)
+        except BaseException:
+            # The note on disk is unchanged, so the version it would have replaced is not one.
+            if recorded:
+                try:
+                    os.remove(os.path.join(self.history_dir, recorded + ".md"))
+                except OSError:
+                    pass
+            self._session_start_stamp = start_before
+            raise
+        self._force_history_record = False
         self._disk_baseline = baseline_after_write(path, note_content)
         self._disk_conflict_pending = False
         # The atomic save replaced the file, which ends a watch on Linux.
@@ -6254,6 +6285,43 @@ class MainWindow(QMainWindow):
         self.fs_model.refresh_status(path)
         self._refresh_sidebar_sort()
         return True
+
+    def _history_now(self):
+        return datetime.now(timezone.utc)
+
+    def _end_history_session(self):
+        # A different note (or none) is open: the old session's start version is no longer pinned.
+        self._session_start_stamp = None
+        self._force_history_record = False
+
+    def _record_history_version(self, previous_text, note_content):
+        """Keep the text a save is about to replace as a version, when the rules say so
+        (note_history.should_record). Returns the new version's stamp, or None."""
+        versions = note_history.read_versions_from_dir(self.history_dir)
+        session_started = self._session_start_stamp is not None
+        if not note_history.should_record(
+            versions,
+            self._history_now(),
+            previous_text=previous_text,
+            new_text=note_content,
+            session_started=session_started,
+            forced=self._force_history_record,
+        ):
+            if (
+                not session_started
+                and versions
+                and previous_text is not None
+                and not note_history.same_body(previous_text, note_content)
+                and note_history.same_body(previous_text, versions[0].text)
+            ):
+                # Unchanged since that version was kept, so it is the state before this session.
+                self._session_start_stamp = versions[0].stamp
+            return None
+        stamp = note_history.add_version(self.history_dir, previous_text, self._history_now())
+        if self._session_start_stamp is None:
+            self._session_start_stamp = stamp
+        note_history.prune_dir(self.history_dir, {self._session_start_stamp})
+        return stamp
 
     def bring_to_front(self, activation_token=""):
         """Another launch of the app asked for this window (single_instance.py)."""
@@ -6392,7 +6460,7 @@ class MainWindow(QMainWindow):
                 self._tr("Saved. The other version is kept as {copy}.").format(copy=copy_name), 8000
             )
         else:
-            write_testlog_archive(copy_path, my_note_content, self.images_dir)
+            write_testlog_archive(copy_path, my_note_content, self.images_dir, history_dir=self.history_dir)
             if not self._reload_open_note():
                 return False
             self.statusBar().showMessage(
