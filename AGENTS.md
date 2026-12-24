@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-TestLog Editor is a small desktop Markdown editor built with PySide6. The main application lives in `main.py` and provides:
+TestLog Editor is a small desktop Markdown editor built with PySide6. The window is `MainWindow` in `main.py` (with three mixin modules, see below) and provides:
 
 - a workspace tree for `.testlog` files
 - a split editor/preview UI
@@ -12,7 +12,11 @@ TestLog Editor is a small desktop Markdown editor built with PySide6. The main a
 
 ## Repository Layout
 
-- `main.py`: application entrypoint and almost all UI/editor behavior
+- `main.py`: application entrypoint and `MainWindow`'s core: setup, menus and toolbar, settings, session, open/save, the disk checks and version history recording
+- `main_theme.py`, `main_preview.py`, `main_tree_actions.py`: mixins of `MainWindow` (classes that only hold methods; `self` is the window): colours and styling (`ThemeMixin`), preview and export (`PreviewMixin`), sidebar tree actions (`TreeActionsMixin`). Put new code for those areas there
+- `editor.py`: the `Editor` widget (typing behaviour, smart Enter/Tab, image paste); `markdown_highlighter.py`: its syntax highlighting
+- `preview_support.py`: preview helpers without Qt WebEngine (JavaScript bridge, UTF-16 offsets, bare-URL linkifier)
+- `sidebar_widgets.py`, `recent_files_switcher.py`, `fulltext_search_dialog.py`: the tree row painter and tags field, the recent-files switcher, and full-text search
 - `styles.py`: HTML/CSS used by the preview pane
 - `note_disk_guard.py`: Qt-free check whether the open note changed on disk since it was read or written (see "Disk Changes" below)
 - `single_instance.py`: one running app per settings file; a second launch asks the first to come forward and exits
@@ -81,7 +85,7 @@ Use `package` instead of `source` to target the packaged Linux app.
 
 - Keep the app lightweight and local-first. There is no backend or service layer in this repo.
 - Preserve the current single-window desktop flow unless a task explicitly asks for a larger refactor.
-- Prefer small, targeted edits. `main.py` is currently monolithic, so avoid opportunistic rewrites.
+- Prefer small, targeted edits and avoid opportunistic rewrites. No module may import `main` (it starts the app and would be a circular import); move shared helpers to a Qt-free module instead, as `testlog_utils.is_inside_folder`.
 - When changing editor shortcuts or typing behavior, verify that normal text entry still works in the `Editor` subclass.
 - When changing preview rendering, keep `styles.py` and the markdown generation logic aligned.
 - When changing workspace handling or window layout, remember that `QSettings` persists the last workspace, geometry, and splitter state.
@@ -113,7 +117,7 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 ## Preview
 
 - The preview is a `QWebEngineView` (Chromium), the slowest part of starting the app, so it is created the first time it is shown (Split, Preview, Ctrl+E) by `MainWindow._ensure_preview()`; until then `self.preview` is `None`. A launch in Edit mode never loads Qt WebEngine (`tests/test_lazy_preview.py` checks that `import main` does not).
-- Never import `PySide6.QtWebEngine*` or `preview_view` at the top of `main.py`; import `preview_view` inside the function that needs it (as `_ensure_preview`, `export_pdf` and `_show_preview_context_menu` do). `__main__` sets `Qt.AA_ShareOpenGLContexts` before the `QApplication`, which Qt requires for this late import.
+- Never import `PySide6.QtWebEngine*` or `preview_view` at the top of any module `main.py` imports (`main_preview.py` included); import `preview_view` inside the function that needs it (as `_ensure_preview`, `export_pdf` and `_show_preview_context_menu` in `main_preview.py` do). `__main__` sets `Qt.AA_ShareOpenGLContexts` before the `QApplication`, which Qt requires for this late import.
 - Code that touches the preview checks `self.preview is None` (or runs only after `_ensure_preview`). `update_preview` only marks a hidden preview stale (`_preview_stale`); showing it renders it.
 - On its first page load the view swaps in an inner focus widget, which drops it out of the Tab order; `_on_preview_loaded` puts it back after the editor.
 
@@ -159,7 +163,8 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 - Throwaway scripts that drive `MainWindow` offscreen (`QT_QPA_PLATFORM=offscreen`, with `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `TMPDIR` pointed at a scratch folder) are the usual way to check UI behaviour here.
 - With scratch `XDG_CONFIG_HOME`/`XDG_DATA_HOME`, GNOME Wayland title bars look greyed out (disabled) even for unchanged builds; judge the title bar only with the real settings. A scripted `python main.py` with the user's real settings only brings the user's running window forward; use scratch settings or `--new-instance`. Set `language=en` in scratch settings when a script matches English button texts.
 - Look up tree indexes (`fs_model.index(path)`, `fs_proxy_model.mapFromSource(...)`) again after anything that can change the model, including waiting for file changes; a kept `QModelIndex` goes stale and reads as zero rows or crashes the script.
-- PySide6 ignores replacing `QMenu.exec` on the class; to script context menus, replace `main.QMenu` with a subclass that overrides `exec`.
+- PySide6 ignores replacing `QMenu.exec` on the class; to script context menus, replace `QMenu` with a subclass that overrides `exec`, in the module whose code opens the menu (the tree menus are in `main_tree_actions.py`).
+- Replacing a name on a module (`main.QMessageBox = ...`) only reaches code in that module. The test drivers replace dialogs, `QSettings` and archive functions with `patch_app_modules(name, value)`, which sets them on `main` and every mixin module; do the same in throwaway scripts.
 
 ## File And State Side Effects
 
@@ -172,6 +177,7 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 ## Notes For Future Agents
 
 - Check the current git diff before editing; this repo may have local work in progress.
+- `tests/test_module_names.py` fails when a module uses a name it neither defines nor imports; it guards moving code between modules (see `docs/plans/split-main.md`).
 - Always work on a branch, never commit directly to `main`. Before the first edit, create a branch from `main` named after the kind of change (`feature/<name>`, `fix/<name>`, `refactor/<name>`, as the existing branches do), and commit there. Merging into `main` is the user's decision.
 - Optional before merging into `main` or opening a pull/merge request: offer the user an independent review by a different model than the one that wrote the change (for example a fresh, read-only review agent on another model). Give it the diff against `main`, the ExecPlan if there is one, and what matters most for the change (for this app: anything that could lose the user's text); ask it to check each finding against the code and give a way to reproduce it. Verify the findings yourself, show them to the user, and fix only what the user agrees to.
 - Avoid deleting user files in the chosen workspace during testing.

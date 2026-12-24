@@ -20,7 +20,8 @@ How to see it working: the full test suite passes unchanged in what it checks (o
 - [x] (2026-12-24) Milestone 1: `tests/test_module_names.py` checks the 23 app modules in the repository root plus a planted mistake (24 tests); it passes on the unchanged tree with an empty allow list, and finds a removed `import base64` in a copy of `main.py`.
 - [x] (2026-12-24) Milestone 2: `preview_support.py`, `editor.py`, `markdown_highlighter.py`, `sidebar_widgets.py`, `recent_files_switcher.py`, `fulltext_search_dialog.py`; `main.py` 7,139 → 5,043 lines. Moved with a scratch script that cuts whole definitions using `ast` and writes only the imports each module uses (`/tmp/claude-1000/s/556679989445/scratchpad/split/mover.py`; not committed). Test imports changed to the new modules. One non-move change: `is_inside_folder` (see `Decision Log`). Offscreen smoke run of note open, recent switcher, full-text search, Split view and save. 347 passed.
 - [x] (2026-12-24) Milestone 3: both drivers patch through `patch_app_modules`; `main_theme.py` (`ThemeMixin`, 14 methods), `main_preview.py` (`PreviewMixin`, 36), `main_tree_actions.py` (`TreeActionsMixin`, 57); `class MainWindow(ThemeMixin, PreviewMixin, TreeActionsMixin, QMainWindow)`. `MainWindow`'s callables were identical before and after each mixin (634, 240 defined by the app). `main.py` 5,043 → 2,787 lines. Offscreen smoke run: open, Split view, save, dark and light theme, move, archive, Version History. 350 passed.
-- [ ] Milestone 4: documentation, packaged build check, optional independent review, retrospective.
+- [x] (2026-12-24) Milestone 4: `AGENTS.md` (layout, mixins, no module imports `main`, WebEngine rule now covers `main_preview.py`, `patch_app_modules`, the name check); `README.md` needed no change. Packaged build of the branch (1.0.130, scratch folder) contains all nine new modules and starts cleanly. Retrospective written.
+- [ ] Remaining: the optional independent review (the user's choice), merging and reinstalling (the user's decision), and fixing the recent-files switcher crash found in Milestone 2 on its own branch.
 
 
 ## Surprises & Discoveries
@@ -65,7 +66,11 @@ How to see it working: the full test suite passes unchanged in what it checks (o
 
 ## Outcomes & Retrospective
 
-(Nothing yet; filled in at the end of each milestone.)
+(2026-12-24, after Milestone 4.) `main.py` went from 7,139 to 2,787 lines without a change in behaviour. Six standalone modules hold the editor, highlighter, preview helpers, sidebar widgets, recent-files switcher and search dialog, and three mixins hold theme, preview/export and tree actions. The open/save, disk-check and version history code stayed in `main.py` on purpose. All 316 tests from before still pass unchanged in what they check. Each mixin was verified by `MainWindow` having exactly the same methods, and a new name check guards future moves.
+
+What did not go as planned: one class could not move as it was (the switcher called `MainWindow._is_inside_folder` by name), which needed one small non-move change. A smoke run found a crash that has been on `main` since the UI refresh: the recent-files switcher fails the first time it opens. It was left for its own fix, as the plan's "moves only" rule says. `main.py` ended at about 2,800 lines rather than the estimated 2,500, because a few helpers stayed with the core.
+
+Lessons: moving code by script (cut whole `ast` definitions and give each module exactly the imports it uses) made every step repeatable and kept the diff honest; the method-list comparison and the name check caught nothing, which is the point. Smoke-running the parts the tests do not reach is what found the one real problem.
 
 
 ## Context and Orientation
