@@ -14,6 +14,7 @@ TestLog Editor is a small desktop Markdown editor built with PySide6. The main a
 
 - `main.py`: application entrypoint and almost all UI/editor behavior
 - `styles.py`: HTML/CSS used by the preview pane
+- `preview_view.py`: everything that needs Qt WebEngine (the preview's page class, web view security settings); imported only inside functions, see "Preview" below
 - `requirements.txt`: Python dependencies for running and packaging the app
 - `build.sh`: PyInstaller build script for local packaging
 - `testlog.spec`: PyInstaller build definition
@@ -104,6 +105,13 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 - The note header above the editor holds `status_combo` (styled as a pill by `_style_status_pill`) and `tags_edit` (behind tag chips in `tags_stack`); `_refresh_note_header()` follows `windowTitleChanged`, so code that changes the open file should keep updating the window title.
 - Do not put style sheet margins on container widgets that lay out children: Qt moves the painted background but not the children (this made the Edit / Split / Preview switch look broken). Use a spacer widget or layout margins instead.
 - Check UI changes in both themes. Windows renders differently from Linux; the Windows Python in the Windows checkout can render the window with the native style without showing it (`Qt.WidgetAttribute.WA_DontShowOnScreen`), with `QSettings` redirected to a temporary `.ini` file so the real settings in the registry are untouched.
+
+## Preview
+
+- The preview is a `QWebEngineView` (Chromium), the slowest part of starting the app, so it is created the first time it is shown (Split, Preview, Ctrl+E) by `MainWindow._ensure_preview()`; until then `self.preview` is `None`. A launch in Edit mode never loads Qt WebEngine (`tests/test_lazy_preview.py` checks that `import main` does not).
+- Never import `PySide6.QtWebEngine*` or `preview_view` at the top of `main.py`; import `preview_view` inside the function that needs it (as `_ensure_preview`, `export_pdf` and `_show_preview_context_menu` do). `__main__` sets `Qt.AA_ShareOpenGLContexts` before the `QApplication`, which Qt requires for this late import.
+- Code that touches the preview checks `self.preview is None` (or runs only after `_ensure_preview`). `update_preview` only marks a hidden preview stale (`_preview_stale`); showing it renders it.
+- On its first page load the view swaps in an inner focus widget, which drops it out of the Tab order; `_on_preview_loaded` puts it back after the editor.
 
 ## Tree Actions
 

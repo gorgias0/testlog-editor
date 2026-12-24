@@ -11,7 +11,7 @@ A local-first desktop Markdown editor for `.testlog` files, built with PySide6.
 - Sidebar sorting by name, last modified, created, or status (Doing, then Todo, then Done, newest first within each), so active notes stay at the top of each folder
 - Deleted notes and folders go to a Trash folder (Papperskorg in Swedish) at the bottom of the sidebar, where they can be restored; anything left untouched in Trash for 30 days is removed when the workspace is opened
 - Text tools for exploratory testing like; generate test data, lorem ipsum, count chars, pretty-print JSON/HTML, convert to Base64 etc.
-- Split editor and live preview with clickable task list checkboxes; an Edit / Split / Preview switch in the toolbar (Ctrl+E or F11 toggles between editor and preview, Ctrl+Shift+E splits)
+- Split editor and live preview with clickable task list checkboxes; an Edit / Split / Preview switch in the toolbar (Ctrl+E or F11 toggles between editor and preview, Ctrl+Shift+E splits). The preview engine loads the first time the preview is shown, so the app starts faster and uses less memory in Edit mode
 - Compact icon toolbar for bold, italic, underline, headings, lists, checklists and horizontal rules, with Text Tool and Diff on the right
 - Robust autosave for saved files, plus save/discard prompts when leaving untitled changes behind
 - Paste screenshots and images directly into a note as embedded markdown assets
