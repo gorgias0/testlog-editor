@@ -1,3 +1,4 @@
+import os
 import zipfile
 
 import pytest
@@ -224,3 +225,13 @@ def test_merge_tags_with_add_and_remove_together():
 
 def test_merge_tags_on_untagged_note():
     assert merge_testlog_tags([], add=["td meet"]) == ["td", "meet"]
+
+
+def test_is_inside_folder():
+    from testlog_utils import is_inside_folder
+
+    folder = os.path.abspath("ws")
+    assert is_inside_folder(os.path.join(folder, "a", "b.testlog"), folder)
+    assert is_inside_folder(folder, folder)
+    assert not is_inside_folder(os.path.abspath("wsx"), folder)
+    assert not is_inside_folder(os.path.abspath("other"), folder)

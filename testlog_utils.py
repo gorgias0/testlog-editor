@@ -290,6 +290,15 @@ def _local_path_from_file_url(src):
     return path
 
 
+def is_inside_folder(path, folder):
+    """True when path is folder or inside it (both absolute)."""
+    try:
+        return os.path.commonpath([folder, path]) == folder
+    except ValueError:
+        # Different drives on Windows.
+        return False
+
+
 def resolve_preview_image_path(src, session_dir):
     if not src or src.startswith(("data:", "http://", "https://")):
         return None

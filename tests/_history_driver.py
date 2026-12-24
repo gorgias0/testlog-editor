@@ -29,6 +29,8 @@ import main  # noqa: E402
 from note_history import MAX_VERSIONS, read_versions_from_archive, read_versions_from_dir, same_body  # noqa: E402
 from testlog_archive import read_testlog_raw_note_text, write_testlog_archive  # noqa: E402
 
+from _driver_support import patch_app_modules  # noqa: E402
+
 WORKSPACE = os.path.join(SCRATCH, "ws")
 os.makedirs(WORKSPACE, exist_ok=True)
 SETTINGS_FILE = os.path.join(SCRATCH, "settings.ini")
@@ -40,7 +42,7 @@ class ScratchSettings(QSettings):
         super().__init__(SETTINGS_FILE, QSettings.Format.IniFormat)
 
 
-main.QSettings = ScratchSettings
+patch_app_modules("QSettings", ScratchSettings)
 seed = ScratchSettings()
 seed.setValue("language", "en")
 seed.setValue("view_mode", "single")
@@ -81,8 +83,8 @@ class ScriptedInput(QInputDialog):
         return QInputDialog.DialogCode.Accepted
 
 
-main.QMessageBox = ScriptedBox
-main.QInputDialog = ScriptedInput
+patch_app_modules("QMessageBox", ScriptedBox)
+patch_app_modules("QInputDialog", ScriptedInput)
 
 NOTE = "---\nstatus: doing\n---\n# Login tests\n\nfirst line\n"
 CLOCK = [datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)]
@@ -386,7 +388,7 @@ def failed_save_leaves_no_phantom_version():
             raise OSError("disk full")
         return real(*args, **kwargs)
 
-    main.write_testlog_archive = failing
+    patch_app_modules("write_testlog_archive", failing)
     try:
         type_text("mine\n")
         assert not window.save_file()
@@ -394,7 +396,7 @@ def failed_save_leaves_no_phantom_version():
         assert window._session_start_stamp is None
         assert window.save_file()
     finally:
-        main.write_testlog_archive = real
+        patch_app_modules("write_testlog_archive", real)
     assert texts(path) == [NOTE], texts(path)
 
 
@@ -428,11 +430,11 @@ def failed_save_with_a_full_history_keeps_all_ten():
 
     tick(11)
     type_text("will fail\n")
-    main.write_testlog_archive = failing
+    patch_app_modules("write_testlog_archive", failing)
     try:
         assert not window.save_file()
     finally:
-        main.write_testlog_archive = real
+        patch_app_modules("write_testlog_archive", real)
     assert [v.stamp for v in read_versions_from_dir(window.history_dir)] == kept, "the session history changed"
     window.editor.undo()  # back to the saved text: the next save keeps no version
     window.editor.document().setModified(True)
