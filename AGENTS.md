@@ -16,6 +16,8 @@ TestLog Editor is a small desktop Markdown editor built with PySide6. The main a
 - `styles.py`: HTML/CSS used by the preview pane
 - `note_disk_guard.py`: Qt-free check whether the open note changed on disk since it was read or written (see "Disk Changes" below)
 - `single_instance.py`: one running app per settings file; a second launch asks the first to come forward and exits
+- `note_history.py`: Qt-free rules for a note's earlier versions (when a save keeps one, how many are kept); see "Version History" below
+- `history_window.py`: the Version History window (list, highlighted differences, Restore, Compare in Diff)
 - `preview_view.py`: everything that needs Qt WebEngine (the preview's page class, web view security settings); imported only inside functions, see "Preview" below
 - `requirements.txt`: Python dependencies for running and packaging the app
 - `build.sh`: PyInstaller build script for local packaging
@@ -126,6 +128,16 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 
 - `__main__` takes a lock (`SingleInstance.acquire`, a `QLockFile` in the temp folder plus a local socket) before building the window; a later launch with the same settings file asks the running app to come forward and exits. `python main.py --new-instance` skips this for development. Runs with scratch `XDG_CONFIG_HOME` (or a redirected `.ini` on Windows) are separate apps.
 - `app.setDesktopFileName` (from `GIO_LAUNCHED_DESKTOP_FILE`, default `testlog-editor`) ties the window to its launcher, so GNOME switches to the running window when the launcher is clicked. On GNOME Wayland a window cannot bring itself forward when another process asks; do not hide and re-show the window to use the activation token, which broke the title bar and resizing.
+
+## Version History
+
+- Each note keeps up to 10 earlier versions inside its `.testlog` file as `history/<UTC stamp>.md` (the full `note.md` text, front matter included). `extract_testlog_archive` unpacks them to `<session>/history/` (`MainWindow.history_dir`), and `write_testlog_archive(..., history_dir=...)` packs them back together with the images only they link to. Every write of the open note must pass `history_dir`, or its history is lost; `rewrite_testlog_note` keeps unknown entries and must keep doing so.
+- `_write_testlog` calls `_record_history_version` before writing: it keeps the text being replaced when `note_history.should_record` says so (the session's first text change, ten minutes after the newest version, a big removal, or a restore), never for status- or tag-only saves. A failed write takes the new version back.
+- The session's start version (`_session_start_stamp`) is pinned until another note is opened, a new note is started or the app closes; a reload of the same note (`_reload_open_note`) keeps it. Pruning keeps the pinned version plus the newest others.
+- Older builds of the app drop the history when they save a note (they pack only `note.md` and images).
+- When an unedited open note is replaced on disk (sync, another program, an older build), the reload takes the new file's history and the session's old `history/` is discarded with its session folder. No unsaved text is lost, but versions that only this session had are gone; keep that in mind before changing the reload path.
+- `_record_history_version` must never stop the note from being saved: an `OSError` there is logged and the note is saved without a version. Pruning happens before the write, so a failed write puts the pruned versions back (`_undo_history_record`).
+- `tests/test_note_history.py` tests the rules; `tests/test_note_history_window.py` runs `tests/_history_driver.py` (same setup as the conflict driver; `_history_now` is patched to control time). Add a scenario there when changing how the open note is saved, opened or restored.
 
 ## Tree Actions
 

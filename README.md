@@ -15,6 +15,7 @@ A local-first desktop Markdown editor for `.testlog` files, built with PySide6.
 - Compact icon toolbar for bold, italic, underline, headings, lists, checklists and horizontal rules, with Text Tool and Diff on the right
 - Robust autosave for saved files, plus save/discard prompts when leaving untitled changes behind
 - Changes made elsewhere are never overwritten: if a note changed on disk (another program, a synced folder) while you have unsaved edits, the app asks and keeps both versions; an unedited note simply reloads. Starting the app again switches to the running window instead of opening a second one (`--new-instance` starts another for development)
+- Version history per note: File → Version History… (or right-click a note) lists up to 10 earlier versions kept inside the note, including the note as it was before you started editing it this time. Select one to see what changed, restore it (Ctrl+Z undoes the restore) or compare it in the Diff window
 - Paste screenshots and images directly into a note as embedded markdown assets
 - PDF export that carries embedded images along
 - Light and dark themes for the whole window (View menu), editor font sizing, and Swedish/English UI support

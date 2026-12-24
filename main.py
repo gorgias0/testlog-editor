@@ -12,7 +12,7 @@ import getpass
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from html import escape as html_escape
 from html.parser import HTMLParser
@@ -59,11 +59,13 @@ from icons import (
 from app_logging import install_excepthook, setup_logging
 from archive_folder import ARCHIVE_DIR_NAME, LEGACY_ARCHIVE_DIR_NAMES, archive_dir, merge_legacy_archives
 from diff_window import DiffWindow
+from history_window import VersionHistoryWindow
 from document_find_bar import DocumentFindBar
 from json_tools import format_json_best_effort
 from text_tool_dialog import TextToolDialog
 from text_transforms import TransformError, decode_base64_text, decode_url_component, encode_url_component
 from single_instance import SingleInstance, instance_key
+import note_history
 from note_disk_guard import DiskBaseline, DiskState, baseline_after_write, check_note_on_disk, conflict_copy_path, file_signature
 from testlog_archive import (
     extract_testlog_archive,
@@ -2251,6 +2253,11 @@ class MainWindow(QMainWindow):
         self.workspace_dir = None
         self.text_tool_dialog = None
         self.diff_window = None
+        self.history_window = None
+        # Version history: the pinned start version of the open note's session, and a request
+        # (from restoring a version) to keep the next replaced text regardless of the timing rule.
+        self._session_start_stamp = None
+        self._force_history_record = False
         self.pinned_files = self._load_pinned_files()
         self.pinned_paths = set(self.pinned_files)
         self.current_status = DEFAULT_TESTLOG_STATUS
@@ -2608,6 +2615,8 @@ class MainWindow(QMainWindow):
             shutil.rmtree(previous_session, ignore_errors=True)
         self.images_dir = os.path.join(self.session_dir, "images")
         os.makedirs(self.images_dir, exist_ok=True)
+        # Earlier versions of the open note (note_history.py), unpacked from its history/ entries.
+        self.history_dir = os.path.join(self.session_dir, note_history.HISTORY_DIR)
         self._preview_loaded = False
         self._preview_base_url = QUrl()
         self._preview_shell_key = None
@@ -2694,6 +2703,8 @@ class MainWindow(QMainWindow):
         self.editor.setFont(font)
         if self.diff_window is not None:
             self.diff_window.apply_editor_font(font)
+        if self.history_window is not None:
+            self.history_window.apply_editor_font(font)
 
     def _set_editor_font_size(self, size):
         if size == self.editor_font_size:
@@ -2918,6 +2929,8 @@ class MainWindow(QMainWindow):
             self._apply_editor_stylesheet()
         if self.diff_window is not None:
             self.diff_window.apply_theme(palette)
+        if getattr(self, "history_window", None) is not None:
+            self.history_window.apply_theme(palette)
         if getattr(self, "text_tool_dialog", None) is not None:
             self.text_tool_dialog.apply_theme(palette)
         self._style_preview(palette)
@@ -3234,6 +3247,9 @@ class MainWindow(QMainWindow):
         self.save_as_action.setShortcut("Ctrl+Shift+S")
         self.save_as_action.triggered.connect(self.save_file_as)
 
+        self.version_history_action = QAction(self)
+        self.version_history_action.triggered.connect(lambda: self.show_version_history())
+
         self.export_md_action = QAction(self)
         self.export_md_action.triggered.connect(lambda: self.export_text_copy("md"))
 
@@ -3253,6 +3269,7 @@ class MainWindow(QMainWindow):
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.save_action)
         self.file_menu.addAction(self.save_as_action)
+        self.file_menu.addAction(self.version_history_action)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.export_md_action)
         self.file_menu.addAction(self.export_txt_action)
@@ -3595,6 +3612,8 @@ class MainWindow(QMainWindow):
         self._refresh_tag_chips()
 
     def _refresh_note_header(self):
+        if hasattr(self, "version_history_action"):
+            self.version_history_action.setEnabled(bool(self.current_file))
         if not hasattr(self, "note_header_title"):
             return
         if not self.current_file:
@@ -3720,6 +3739,7 @@ class MainWindow(QMainWindow):
         self.open_workspace_action.setText(self._tr("Open Workspace..."))
         self.save_action.setText(self._tr("Save"))
         self.save_as_action.setText(self._tr("Save As..."))
+        self.version_history_action.setText(self._tr("Version History..."))
         self.export_md_action.setText(self._tr("Export as Markdown..."))
         self.export_txt_action.setText(self._tr("Export as Text..."))
         self.export_pdf_action.setText(self._tr("Export as PDF..."))
@@ -3855,6 +3875,8 @@ class MainWindow(QMainWindow):
             self.text_tool_dialog.retranslate_ui()
         if self.diff_window is not None:
             self.diff_window.retranslate_ui()
+        if self.history_window is not None and self.history_window.isVisible():
+            self._refresh_history_window()
 
     def _setup_ui(self):
         # Yttre splitter: sidebar | höger
@@ -4851,6 +4873,61 @@ class MainWindow(QMainWindow):
         self.open_diff_window()
         self.diff_window.set_pane_text(pane_name, self.editor.toPlainText())
 
+    def show_version_history(self, path=None):
+        """Earlier versions of the open note, or of `path` after opening it."""
+        if path and not self._is_open_file(path):
+            if not self._flush_pending_changes() or not self.open_testlog(path):
+                return
+        if not self.current_file:
+            return
+        # Save first, so "Current" is what is on disk and the list holds the newest version.
+        if not self._flush_pending_changes():
+            return
+        if self.history_window is None:
+            self.history_window = VersionHistoryWindow(self._tr, self._theme_palette(), self.editor.font(), self)
+            self.history_window.restore_requested.connect(self._restore_version)
+            self.history_window.compare_requested.connect(self._compare_version)
+        self._refresh_history_window(force=True)
+        self.history_window.show()
+        self.history_window.raise_()
+        self.history_window.activateWindow()
+
+    def _refresh_history_window(self, force=False):
+        window = getattr(self, "history_window", None)
+        if window is None or not (force or window.isVisible()):
+            return
+        name = Path(self.current_file).stem if self.current_file else ""
+        versions = note_history.read_versions_from_dir(self.history_dir) if self.current_file else []
+        window.set_versions(name, versions, self.editor.toPlainText(), pinned_stamp=self._session_start_stamp)
+
+    def _restore_version(self, text, label=""):
+        # Save what was typed since the last autosave first, so it is in the version kept below.
+        if self._editor_has_unsaved_changes() and not self.save_file():
+            return
+        if text == self.editor.toPlainText():
+            return
+        # The text being replaced is kept as a version on the save below, whatever the timing.
+        self._force_history_record = True
+        cursor = self.editor.textCursor()
+        position = cursor.position()
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.insertText(text)
+        cursor.endEditBlock()
+        cursor.setPosition(min(position, len(self.editor.toPlainText())))
+        self.editor.setTextCursor(cursor)
+        self._sync_status_from_editor()
+        self._sync_tags_from_editor()
+        if self.save_file():
+            self.statusBar().showMessage(
+                self._tr("Restored the version from {time}. Ctrl+Z undoes it.").format(time=label), 8000
+            )
+
+    def _compare_version(self, text, label=""):
+        self.open_diff_window()
+        self.diff_window.set_pane_text("a", text)
+        self.diff_window.set_pane_text("b", self.editor.toPlainText())
+
     def refresh_pinned(self):
         valid_paths = [path for path in self.pinned_files if os.path.exists(path)]
         if valid_paths != self.pinned_files:
@@ -4930,6 +5007,7 @@ class MainWindow(QMainWindow):
                 action.setChecked(status == current_status)
                 status_actions[action] = status
             tags_action = menu.addAction(self._tr("Tags..."))
+            history_action = menu.addAction(self._tr("Version History..."))
             menu.addSeparator()
             pin_action = menu.addAction(self._tr("Unpin") if path in self.pinned_paths else self._tr("Pin to Top"))
             menu.addSeparator()
@@ -4937,6 +5015,7 @@ class MainWindow(QMainWindow):
         else:
             status_actions = {}
             tags_action = None
+            history_action = None
             pin_action = None
             archive_action = None
 
@@ -4951,6 +5030,8 @@ class MainWindow(QMainWindow):
             self.set_file_status(path, status_actions[chosen])
         elif chosen == tags_action:
             self.edit_file_tags(path)
+        elif chosen == history_action:
+            self.show_version_history(path)
         elif chosen == pin_action:
             self.toggle_pin(path)
         elif chosen == archive_action:
@@ -5753,6 +5834,7 @@ class MainWindow(QMainWindow):
             return
         self.current_file = path
         self._new_session()
+        self._end_history_session()
         self.current_status = DEFAULT_TESTLOG_STATUS
         self._set_status_combo(self.current_status)
         self.editor.setPlainText(set_testlog_status(f"# {name.strip()}\n", self.current_status))
@@ -6078,7 +6160,9 @@ class MainWindow(QMainWindow):
         self.editor.setPlainText(set_testlog_status("", self.current_status))
         self.current_file = None
         self._new_session()
+        self._end_history_session()
         self._watch_open_note()
+        self._refresh_history_window()
         self.editor.document().setModified(False)
         self.update_preview()
         self.setWindowTitle(self._window_title())
@@ -6111,7 +6195,14 @@ class MainWindow(QMainWindow):
                 self.autosave_timer.start()
             return False
 
+        same_note = bool(self.current_file) and os.path.normcase(os.path.abspath(self.current_file)) == os.path.normcase(os.path.abspath(path))
         self._new_session(session_dir)
+        if not same_note:
+            self._end_history_session()
+        elif self._session_start_stamp and not os.path.exists(os.path.join(self.history_dir, self._session_start_stamp + ".md")):
+            # Reloaded with a history that no longer has our pinned version (saved elsewhere with
+            # its own history): the next text change records a new start version.
+            self._session_start_stamp = None
 
         self.current_status = DEFAULT_TESTLOG_STATUS
         self._set_status_combo(self.current_status)
@@ -6135,6 +6226,7 @@ class MainWindow(QMainWindow):
         if remember:
             self._add_to_recent(path)
         self._watch_open_note()
+        self._refresh_history_window()
         return True
 
     def _select_file_in_tree(self, path, retry_attempts=0):
@@ -6241,8 +6333,26 @@ class MainWindow(QMainWindow):
                 # version's signature here would let the next save overwrite it unasked.
                 return self._resolve_disk_conflict(state, path, note_content)
             self._disk_baseline = baseline
-        write_testlog_archive(path, note_content, self.images_dir)
+        recorded, pruned = None, []
+        start_before = self._session_start_stamp
+        if not force and self._is_open_file(path) and self._disk_baseline is not None:
+            try:
+                recorded, pruned = self._record_history_version(self._disk_baseline.note_text, note_content)
+            except OSError:
+                # Never let the history stop the note itself from being saved.
+                logger.warning("Could not keep a version of %s", path, exc_info=True)
+                self._undo_history_record(recorded, pruned, start_before)
+                recorded, pruned = None, []
+        try:
+            write_testlog_archive(path, note_content, self.images_dir, history_dir=self.history_dir)
+        except BaseException:
+            # The note on disk is unchanged, so the history must be as it was before this save.
+            self._undo_history_record(recorded, pruned, start_before)
+            raise
+        self._force_history_record = False
         self._disk_baseline = baseline_after_write(path, note_content)
+        if self._is_open_file(path):
+            self._refresh_history_window()
         self._disk_conflict_pending = False
         # The atomic save replaced the file, which ends a watch on Linux.
         self._watch_open_note()
@@ -6254,6 +6364,57 @@ class MainWindow(QMainWindow):
         self.fs_model.refresh_status(path)
         self._refresh_sidebar_sort()
         return True
+
+    def _history_now(self):
+        return datetime.now(timezone.utc)
+
+    def _end_history_session(self):
+        # A different note (or none) is open: the old session's start version is no longer pinned.
+        self._session_start_stamp = None
+        self._force_history_record = False
+
+    def _record_history_version(self, previous_text, note_content):
+        """Keep the text a save is about to replace as a version, when the rules say so
+        (note_history.should_record). Returns the new version's stamp, or None."""
+        versions = note_history.read_versions_from_dir(self.history_dir)
+        session_started = self._session_start_stamp is not None
+        if not note_history.should_record(
+            versions,
+            self._history_now(),
+            previous_text=previous_text,
+            new_text=note_content,
+            session_started=session_started,
+            forced=self._force_history_record,
+        ):
+            if (
+                not session_started
+                and versions
+                and previous_text is not None
+                and not note_history.same_body(previous_text, note_content)
+                and note_history.same_body(previous_text, versions[0].text)
+            ):
+                # Unchanged since that version was kept, so it is the state before this session.
+                self._session_start_stamp = versions[0].stamp
+            return None, []
+        stamp = note_history.add_version(self.history_dir, previous_text, self._history_now())
+        if self._session_start_stamp is None:
+            self._session_start_stamp = stamp
+        pruned = note_history.prune_dir(self.history_dir, {self._session_start_stamp})
+        return stamp, pruned
+
+    def _undo_history_record(self, recorded, pruned, start_before):
+        # Puts the session's history/ back as it was before _record_history_version.
+        if recorded:
+            try:
+                os.remove(os.path.join(self.history_dir, recorded + ".md"))
+            except OSError:
+                pass
+        for version in pruned:
+            try:
+                note_history.write_version_file(self.history_dir, version.stamp, version.text)
+            except OSError:
+                logger.warning("Could not put back version %s", version.stamp, exc_info=True)
+        self._session_start_stamp = start_before
 
     def bring_to_front(self, activation_token=""):
         """Another launch of the app asked for this window (single_instance.py)."""
@@ -6392,7 +6553,7 @@ class MainWindow(QMainWindow):
                 self._tr("Saved. The other version is kept as {copy}.").format(copy=copy_name), 8000
             )
         else:
-            write_testlog_archive(copy_path, my_note_content, self.images_dir)
+            write_testlog_archive(copy_path, my_note_content, self.images_dir, history_dir=self.history_dir)
             if not self._reload_open_note():
                 return False
             self.statusBar().showMessage(

@@ -5,6 +5,8 @@ import tempfile
 import zipfile
 from urllib.parse import quote, unquote
 
+import note_history
+
 from testlog_utils import (
     IMAGE_REFERENCE_PATTERN,
     collect_referenced_image_filenames,
@@ -134,9 +136,14 @@ def extract_testlog_archive(path):
     return session_dir, note_text
 
 
-def write_testlog_archive(path, note_content, images_dir):
-    # Only images the note still references are packed, so removing a link drops the image.
+def write_testlog_archive(path, note_content, images_dir, *, history_dir=None):
+    # Only images the note or a kept earlier version still references are packed, so
+    # removing a link drops the image once no version needs it.
     referenced = collect_referenced_image_filenames(note_content)
+    # The note's earlier versions (note_history.py); without history_dir none are written.
+    history_names = note_history.history_file_names(history_dir)
+    if history_names:
+        referenced |= note_history.referenced_images(history_dir)
 
     def write(target):
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -145,6 +152,8 @@ def write_testlog_archive(path, note_content, images_dir):
                 for img in os.listdir(images_dir):
                     if img in referenced:
                         zf.write(os.path.join(images_dir, img), f"images/{img}")
+            for name in history_names:
+                zf.write(os.path.join(history_dir, name), f"{note_history.HISTORY_DIR}/{name}")
 
     _atomic_replace(path, write)
 
