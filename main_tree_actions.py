@@ -399,7 +399,7 @@ class TreeActionsMixin:
         dialog = QInputDialog(self)
         dialog.setInputMode(QInputDialog.InputMode.TextInput)
         dialog.setWindowTitle(self._tr("Rename"))
-        dialog.setLabelText(self._tr("Filename (without .testlog):"))
+        dialog.setLabelText(self._tr("Name:"))
         dialog.setTextValue(current_name)
         dialog.resize(460, dialog.sizeHint().height())
         QTimer.singleShot(0, lambda: self._position_rename_dialog_cursor(dialog, current_name))
@@ -930,7 +930,7 @@ class TreeActionsMixin:
         dialog = QInputDialog(self)
         dialog.setInputMode(QInputDialog.InputMode.TextInput)
         dialog.setWindowTitle(self._tr("New file"))
-        dialog.setLabelText(self._tr("Filename (without .testlog):"))
+        dialog.setLabelText(self._tr("Name:"))
         # A date and time name, selected: Enter accepts it, typing replaces it.
         dialog.setTextValue(default_note_name(target_dir, datetime.now()))
         name_field = dialog.findChild(QLineEdit)
