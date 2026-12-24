@@ -14,6 +14,8 @@ TestLog Editor is a small desktop Markdown editor built with PySide6. The main a
 
 - `main.py`: application entrypoint and almost all UI/editor behavior
 - `styles.py`: HTML/CSS used by the preview pane
+- `note_disk_guard.py`: Qt-free check whether the open note changed on disk since it was read or written (see "Disk Changes" below)
+- `single_instance.py`: one running app per settings file; a second launch asks the first to come forward and exits
 - `preview_view.py`: everything that needs Qt WebEngine (the preview's page class, web view security settings); imported only inside functions, see "Preview" below
 - `requirements.txt`: Python dependencies for running and packaging the app
 - `build.sh`: PyInstaller build script for local packaging
@@ -113,6 +115,18 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 - Code that touches the preview checks `self.preview is None` (or runs only after `_ensure_preview`). `update_preview` only marks a hidden preview stale (`_preview_stale`); showing it renders it.
 - On its first page load the view swaps in an inner focus widget, which drops it out of the Tab order; `_on_preview_loaded` puts it back after the editor.
 
+## Disk Changes
+
+- The open note is never overwritten when someone else changed it on disk (another window, a sync tool, another program). `MainWindow._disk_baseline` (a `note_disk_guard.DiskBaseline`: file signature plus the stored note text) is set by `open_testlog` and `_write_testlog`, and `_write_testlog` checks it with `check_note_on_disk` before every write of the open note. A changed file goes to `_resolve_disk_conflict`, which asks; every answer keeps both versions (one of them as `<name> (changed elsewhere <date time>).testlog` next to the note). Never add an "overwrite" answer, and never store the refreshed baseline unless the state is `UNCHANGED`: that would let the next save overwrite the other version unasked.
+- `tests/test_disk_conflicts.py` runs these scenarios against a real `MainWindow` in a separate process (`tests/_disk_conflict_driver.py`, scratch settings via a patched `main.QSettings`); add a scenario there when changing any save, open, rename or move path of the open note.
+- Code that writes the open note must go through `_write_testlog` (or set `_disk_baseline` itself). Renames and moves need nothing: the check compares text, not just modification time.
+- `note_watcher` (`QFileSystemWatcher`) and a check when the window becomes active (`changeEvent`) reload the open note when it has no unsaved changes, and ask at once when it has. Atomic saves replace the file, which ends a watch on Linux, so `_watch_open_note()` re-adds the path; call it wherever `current_file` changes.
+
+## Single Window
+
+- `__main__` takes a lock (`SingleInstance.acquire`, a `QLockFile` in the temp folder plus a local socket) before building the window; a later launch with the same settings file asks the running app to come forward and exits. `python main.py --new-instance` skips this for development. Runs with scratch `XDG_CONFIG_HOME` (or a redirected `.ini` on Windows) are separate apps.
+- `app.setDesktopFileName` (from `GIO_LAUNCHED_DESKTOP_FILE`, default `testlog-editor`) ties the window to its launcher, so GNOME switches to the running window when the launcher is clicked. On GNOME Wayland a window cannot bring itself forward when another process asks; do not hide and re-show the window to use the activation token, which broke the title bar and resizing.
+
 ## Tree Actions
 
 - The file tree uses extended selection. `MainWindow._selected_tree_paths()` returns the visible selected items in on-screen order; `trash.top_level_paths` drops items inside a selected folder.
@@ -131,6 +145,7 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 ## Scripted UI Checks
 
 - Throwaway scripts that drive `MainWindow` offscreen (`QT_QPA_PLATFORM=offscreen`, with `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `TMPDIR` pointed at a scratch folder) are the usual way to check UI behaviour here.
+- With scratch `XDG_CONFIG_HOME`/`XDG_DATA_HOME`, GNOME Wayland title bars look greyed out (disabled) even for unchanged builds; judge the title bar only with the real settings. A scripted `python main.py` with the user's real settings only brings the user's running window forward; use scratch settings or `--new-instance`. Set `language=en` in scratch settings when a script matches English button texts.
 - Look up tree indexes (`fs_model.index(path)`, `fs_proxy_model.mapFromSource(...)`) again after anything that can change the model, including waiting for file changes; a kept `QModelIndex` goes stale and reads as zero rows or crashes the script.
 - PySide6 ignores replacing `QMenu.exec` on the class; to script context menus, replace `main.QMenu` with a subclass that overrides `exec`.
 
@@ -146,6 +161,7 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 
 - Check the current git diff before editing; this repo may have local work in progress.
 - Always work on a branch, never commit directly to `main`. Before the first edit, create a branch from `main` named after the kind of change (`feature/<name>`, `fix/<name>`, `refactor/<name>`, as the existing branches do), and commit there. Merging into `main` is the user's decision.
+- Optional before merging into `main` or opening a pull/merge request: offer the user an independent review by a different model than the one that wrote the change (for example a fresh, read-only review agent on another model). Give it the diff against `main`, the ExecPlan if there is one, and what matters most for the change (for this app: anything that could lose the user's text); ask it to check each finding against the code and give a way to reproduce it. Verify the findings yourself, show them to the user, and fix only what the user agrees to.
 - Avoid deleting user files in the chosen workspace during testing.
 - If you add dependencies or commands, update both this file and `README.md`.
 - If you add dependencies make sure to update requirements.txt and testlog.spec if needed.

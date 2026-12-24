@@ -8,9 +8,11 @@ import re
 import base64
 import tempfile
 import ctypes
+import getpass
 import logging
 import threading
 import time
+from datetime import datetime
 from enum import Enum
 from html import escape as html_escape
 from html.parser import HTMLParser
@@ -29,7 +31,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate, QStyleOptionViewItem, QCompleter, QAbstractItemView, QButtonGroup,
     QStackedWidget,
 )
-from PySide6.QtCore import Qt, QCoreApplication, QTimer, QDir, QMarginsF, QUrl, QSettings, QDate, QTime, QObject, Slot, Signal, QItemSelectionModel, QSize, QPoint, QFileInfo, QRect, QStringListModel
+from PySide6.QtCore import Qt, QCoreApplication, QEvent, QFileSystemWatcher, QTimer, QDir, QMarginsF, QUrl, QSettings, QDate, QTime, QObject, Slot, Signal, QItemSelectionModel, QSize, QPoint, QFileInfo, QRect, QStringListModel
 from PySide6.QtGui import QImage, QAction, QActionGroup, QPageLayout, QPageSize, QFont, QFontDatabase, QKeySequence, QTextCursor, QTextBlockFormat, QIntValidator, QShortcut, QColor, QTextCharFormat, QSyntaxHighlighter, QDesktopServices, QPainter, QPalette, QIcon, QPixmap
 from markdown_it import MarkdownIt
 from styles import PREVIEW_STYLE
@@ -61,6 +63,8 @@ from document_find_bar import DocumentFindBar
 from json_tools import format_json_best_effort
 from text_tool_dialog import TextToolDialog
 from text_transforms import TransformError, decode_base64_text, decode_url_component, encode_url_component
+from single_instance import SingleInstance, instance_key
+from note_disk_guard import DiskBaseline, DiskState, baseline_after_write, check_note_on_disk, conflict_copy_path, file_signature
 from testlog_archive import (
     extract_testlog_archive,
     read_testlog_note_text,
@@ -2607,6 +2611,10 @@ class MainWindow(QMainWindow):
         self._preview_loaded = False
         self._preview_base_url = QUrl()
         self._preview_shell_key = None
+        # What the open note looked like on disk when last read or written (note_disk_guard);
+        # set again by open_testlog and _write_testlog.
+        self._disk_baseline = None
+        self._disk_conflict_pending = False
 
     def _load_last_workspace(self):
         path = self.settings.value("last_workspace", "", type=str)
@@ -4014,6 +4022,16 @@ class MainWindow(QMainWindow):
         self.timer.setInterval(300)
         self.timer.timeout.connect(self.update_preview)
 
+        # Changes to the open note made elsewhere: reload it when that is safe, otherwise ask
+        # (_check_open_note_on_disk). One check after a burst of events from a sync tool.
+        self.note_watcher = QFileSystemWatcher(self)
+        self.note_watch_timer = QTimer(self)
+        self.note_watch_timer.setSingleShot(True)
+        self.note_watch_timer.setInterval(400)
+        self.note_watch_timer.timeout.connect(self._check_open_note_on_disk)
+        self.note_watcher.fileChanged.connect(lambda _path: self.note_watch_timer.start())
+        self._note_watch_retried = False
+
         self.autosave_timer = QTimer()
         self.autosave_timer.setInterval(2000)
         self._save_failure_reported = False
@@ -5216,7 +5234,10 @@ class MainWindow(QMainWindow):
                 # removing the old one deleted the note on a letter-case-only rename on Windows
                 # (both names are the same file there) and left a copy when the removal failed.
                 self.autosave_timer.stop()
-                self._write_testlog(path)
+                # A declined or failed save (a change made elsewhere, "Decide later") stops the
+                # rename; the text stays in the editor.
+                if self._editor_has_unsaved_changes() and not self._write_testlog(path):
+                    return
             os.rename(path, new_path)
         except OSError:
             QMessageBox.warning(
@@ -5232,6 +5253,7 @@ class MainWindow(QMainWindow):
         if current_abs == path_abs:
             self.current_file = new_path
             self.setWindowTitle(self._window_title(os.path.basename(new_path)))
+            self._watch_open_note()
         self._select_file_in_tree(new_path, retry_attempts=6)
         self._start_fulltext_indexing()
 
@@ -5684,6 +5706,7 @@ class MainWindow(QMainWindow):
                 self.setWindowTitle(self._window_title(os.path.basename(self.current_file)))
                 # A move keeps the name (and so the window title), but the folder changes.
                 self._refresh_note_header()
+                self._watch_open_note()
 
     def _remove_tracked_paths(self, deleted_path):
         deleted_abs = os.path.abspath(deleted_path)
@@ -5700,6 +5723,7 @@ class MainWindow(QMainWindow):
             if current_abs == deleted_abs or current_abs.startswith(deleted_abs + os.sep):
                 self.current_file = None
                 self._refresh_note_header()
+                self._watch_open_note()
 
     def new_file_in_workspace(self):
         if not self.workspace_dir:
@@ -6025,6 +6049,9 @@ class MainWindow(QMainWindow):
         self.autosave_timer.stop()
         if not self.current_file or not self._editor_has_unsaved_changes():
             return
+        if self._disk_conflict_pending:
+            # The user chose "Decide later"; Ctrl+S, switching notes or closing asks again.
+            return
         if self.save_file():
             self.statusBar().showMessage(self._tr("Autosaved"), 2000)
 
@@ -6051,6 +6078,7 @@ class MainWindow(QMainWindow):
         self.editor.setPlainText(set_testlog_status("", self.current_status))
         self.current_file = None
         self._new_session()
+        self._watch_open_note()
         self.editor.document().setModified(False)
         self.update_preview()
         self.setWindowTitle(self._window_title())
@@ -6067,6 +6095,9 @@ class MainWindow(QMainWindow):
     def open_testlog(self, path, remember=True):
         self.autosave_timer.stop()
         self.close_find_bar()
+        # Before reading: if the file changes during the read, the next check sees a new
+        # signature and compares the text, instead of trusting a baseline newer than the editor.
+        signature_before_read = file_signature(path)
         try:
             session_dir, note_content = extract_testlog_archive(path)
         except TestlogArchiveError:
@@ -6092,6 +6123,8 @@ class MainWindow(QMainWindow):
             self.editor.setPlainText(note_content)
 
         self.current_file = path
+        # From the same read that filled the editor: a second read could see a newer version.
+        self._disk_baseline = DiskBaseline(signature_before_read, note_content) if signature_before_read else None
         self.editor.document().setModified(False)
         self.autosave_timer.stop()
         self.update_preview()
@@ -6101,6 +6134,7 @@ class MainWindow(QMainWindow):
         # clicked or opened with Enter, so browsing does not flood the recent-files list.
         if remember:
             self._add_to_recent(path)
+        self._watch_open_note()
         return True
 
     def _select_file_in_tree(self, path, retry_attempts=0):
@@ -6165,11 +6199,11 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(self._window_title(os.path.basename(path)))
         return True
 
-    def _try_write_testlog(self, path):
+    def _try_write_testlog(self, path, *, force=False):
         # Any failure keeps the text in the editor and returns False, which also stops
         # closing the window or switching files from discarding the unsaved changes.
         try:
-            return self._write_testlog(path)
+            return self._write_testlog(path, force=force)
         except Exception:
             logger.exception("Could not save %s", path)
             self._report_save_failure(path)
@@ -6188,9 +6222,30 @@ class MainWindow(QMainWindow):
             self._tr("Could not save {name}. Your changes are still in the editor. Details were written to the log.").format(name=name),
         )
 
-    def _write_testlog(self, path):
+    def _write_testlog(self, path, *, force=False):
         note_content = set_testlog_status(self.editor.toPlainText(), self.current_status)
+        if not force and self._is_open_file(path):
+            # Never overwrite a version of the open note that someone else saved meanwhile.
+            state, baseline = check_note_on_disk(path, self._disk_baseline)
+            if state == DiskState.CHANGED and not self._editor_has_unsaved_changes():
+                # Nothing of ours to keep (Ctrl+S, a rename or the same status again just after
+                # a change elsewhere): show the newer version instead of asking.
+                if not self._reload_open_note():
+                    return False
+                self.statusBar().showMessage(
+                    self._tr("Reloaded {name}: it was changed elsewhere.").format(name=os.path.basename(path)), 4000
+                )
+                return True
+            if state != DiskState.UNCHANGED:
+                # Keep the old baseline until the user has chosen: remembering the other
+                # version's signature here would let the next save overwrite it unasked.
+                return self._resolve_disk_conflict(state, path, note_content)
+            self._disk_baseline = baseline
         write_testlog_archive(path, note_content, self.images_dir)
+        self._disk_baseline = baseline_after_write(path, note_content)
+        self._disk_conflict_pending = False
+        # The atomic save replaced the file, which ends a watch on Linux.
+        self._watch_open_note()
         self._save_failure_reported = False
         self._add_to_recent(path)
         self.editor.document().setModified(False)
@@ -6199,6 +6254,160 @@ class MainWindow(QMainWindow):
         self.fs_model.refresh_status(path)
         self._refresh_sidebar_sort()
         return True
+
+    def bring_to_front(self, activation_token=""):
+        """Another launch of the app asked for this window (single_instance.py)."""
+        logger.info(
+            "Another launch asked this window to come to the front (%s activation token)",
+            "with" if activation_token else "without",
+        )
+        # On GNOME Wayland a window may not take focus when another process asks; GNOME shows
+        # a "TestLog Editor is ready" notification instead, which brings it forward when clicked.
+        # Using the second launch's activation token would need Qt's private setter, and showing
+        # the window afresh to make Qt read it broke the title bar and resizing (see
+        # docs/plans/data-loss-protection.md), so the token is only logged.
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        # Where the desktop refuses to switch windows, at least ask for attention.
+        QApplication.alert(self)
+
+    def _watch_open_note(self):
+        watched = self.note_watcher.files()
+        if watched:
+            self.note_watcher.removePaths(watched)
+        if self.current_file and os.path.exists(self.current_file):
+            self.note_watcher.addPath(self.current_file)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        # Coming back to the window: a cheap check that also covers network drives, where the
+        # file watcher can miss changes.
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self.note_watch_timer.start()
+
+    def _check_open_note_on_disk(self):
+        """The open note may have changed on disk. Reload it when nothing is unsaved; otherwise
+        ask now, through the same check every save makes."""
+        self._watch_open_note()
+        path = self.current_file
+        if not path or self._disk_baseline is None or self._disk_conflict_pending:
+            return
+        if QApplication.activeModalWidget() is not None or not self.isActiveWindow():
+            # Native file dialogs are not seen by activeModalWidget; checked again when this
+            # window is active (changeEvent), so nothing pops up over another window.
+            return
+        state, baseline = check_note_on_disk(path, self._disk_baseline)
+        if state == DiskState.UNREADABLE:
+            # Usually a sync tool in the middle of writing; look once more a little later.
+            if not self._note_watch_retried:
+                self._note_watch_retried = True
+                self.note_watch_timer.start(1000)
+            return
+        self._note_watch_retried = False
+        name = os.path.basename(path)
+        if state == DiskState.UNCHANGED:
+            self._disk_baseline = baseline
+        elif state == DiskState.CHANGED and not self._editor_has_unsaved_changes():
+            self._reload_open_note()
+            self.statusBar().showMessage(
+                self._tr("Reloaded {name}: it was changed elsewhere.").format(name=name), 4000
+            )
+        elif state == DiskState.CHANGED:
+            # Unsaved changes on both sides: ask now rather than at the next autosave.
+            self.autosave_timer.stop()
+            self._try_write_testlog(path)
+        elif state == DiskState.MISSING and not self._editor_has_unsaved_changes():
+            # Saving is the moment to decide; a sync may just be moving the file.
+            self.statusBar().showMessage(
+                self._tr("{name} was moved or deleted by another program.").format(name=name), 8000
+            )
+
+    def _reload_open_note(self):
+        view_state = self.editor._capture_view_state()
+        cursor_position = self.editor.textCursor().position()
+        if not self.open_testlog(self.current_file, remember=False):
+            return False
+        cursor = self.editor.textCursor()
+        cursor.setPosition(min(cursor_position, len(self.editor.toPlainText())))
+        self.editor.setTextCursor(cursor)
+        self.editor._restore_view_state(view_state)
+        return True
+
+    def _resolve_disk_conflict(self, state, path, my_note_content):
+        """The open note changed on disk (or vanished) since we read or wrote it. Ask what to do;
+        every answer keeps both versions. Returns True when the note was saved."""
+        name = os.path.basename(path)
+        if state == DiskState.UNREADABLE:
+            # Usually a sync tool in the middle of writing: try again on the next keystroke.
+            self.statusBar().showMessage(
+                self._tr("Not saved yet: {name} is being changed by another program.").format(name=name)
+            )
+            return False
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        if state == DiskState.MISSING:
+            box.setWindowTitle(self._tr("Note missing"))
+            box.setText(
+                self._tr("\u201c{name}\u201d was moved or deleted by another program. Your text is still in the editor.").format(name=name)
+            )
+            save_again = box.addButton(self._tr("Save it here again"), QMessageBox.ButtonRole.AcceptRole)
+            later = box.addButton(self._tr("Decide later"), QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(save_again)
+            box.setEscapeButton(later)
+            box.exec()
+            if box.clickedButton() is save_again:
+                return self._write_testlog(path, force=True)
+            return self._postpone_disk_conflict(name)
+
+        box.setWindowTitle(self._tr("Note changed elsewhere"))
+        box.setText(
+            self._tr(
+                "\u201c{name}\u201d was changed by another program or another TestLog Editor window, "
+                "and you have changes that are not saved yet. Both versions will be kept."
+            ).format(name=name)
+        )
+        keep_mine = box.addButton(self._tr("Keep mine"), QMessageBox.ButtonRole.AcceptRole)
+        use_other = box.addButton(self._tr("Use the other version"), QMessageBox.ButtonRole.DestructiveRole)
+        later = box.addButton(self._tr("Decide later"), QMessageBox.ButtonRole.RejectRole)
+        keep_mine.setToolTip(self._tr("Saves your text under this name and keeps the other version as a copy next to it."))
+        use_other.setToolTip(self._tr("Opens the other version and keeps your text as a copy next to it."))
+        box.setDefaultButton(keep_mine)
+        box.setEscapeButton(later)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked not in (keep_mine, use_other):
+            return self._postpone_disk_conflict(name)
+
+        copy_path = conflict_copy_path(path, self._tr("changed elsewhere"), datetime.now())
+        copy_name = os.path.basename(copy_path)
+        if clicked is keep_mine:
+            shutil.copy2(path, copy_path)
+            if not self._write_testlog(path, force=True):
+                return False
+            self.statusBar().showMessage(
+                self._tr("Saved. The other version is kept as {copy}.").format(copy=copy_name), 8000
+            )
+        else:
+            write_testlog_archive(copy_path, my_note_content, self.images_dir)
+            if not self._reload_open_note():
+                return False
+            self.statusBar().showMessage(
+                self._tr("Opened the other version. Your text is kept as {copy}.").format(copy=copy_name), 8000
+            )
+        self._update_fulltext_index_for_file(copy_path)
+        return True
+
+    def _postpone_disk_conflict(self, name):
+        self._disk_conflict_pending = True
+        self.autosave_timer.stop()
+        self.statusBar().showMessage(
+            self._tr("Not saved: {name} changed elsewhere. Press Ctrl+S to choose.").format(name=name)
+        )
+        return False
 
     def _refresh_sidebar_sort(self):
         self.fs_proxy_model.invalidate()
@@ -6702,6 +6911,14 @@ class MainWindow(QMainWindow):
         self._web_view = None
 
 
+def _user_name():
+    # getpass fails without a passwd entry (some containers and services).
+    try:
+        return getpass.getuser()
+    except Exception:
+        return os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+
+
 if __name__ == "__main__":
     if sys.platform == "win32":
         try:
@@ -6715,7 +6932,32 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setOrganizationName("TestLog Editor")
     app.setApplicationName("TestLog Editor")
+    # Ties the window to its launcher (the Wayland app ID), so GNOME groups it with the launcher
+    # and, while it runs, clicking the launcher switches to this window instead of starting
+    # another copy. GNOME names the launcher it used in GIO_LAUNCHED_DESKTOP_FILE.
+    # GIO_LAUNCHED_DESKTOP_FILE is inherited by child processes (a terminal started from its own
+    # launcher passes it on), so only trust it when GNOME launched this very process.
+    launched_from = ""
+    if os.environ.get("GIO_LAUNCHED_DESKTOP_FILE_PID") == str(os.getpid()):
+        launched_from = os.path.basename(os.environ.get("GIO_LAUNCHED_DESKTOP_FILE", ""))
+    app.setDesktopFileName(launched_from.removesuffix(".desktop") if launched_from.endswith(".desktop") else "testlog-editor")
+
+    # One running app per settings file: a second launch brings the first window forward and
+    # exits, so two windows never autosave the same notes. --new-instance skips this (development).
+    # Decided before the window is built (which can take seconds), so a quick second launch
+    # cannot slip in while nobody is listening yet.
     log_path = setup_logging()
+    single_instance = None
+    activation_requests = []
+    if "--new-instance" not in sys.argv:
+        settings_file = QSettings("TestLog Editor", "TestLog Editor").fileName()
+        single_instance = SingleInstance(instance_key(_user_name(), settings_file))
+        if not single_instance.acquire(os.environ.get("XDG_ACTIVATION_TOKEN", "")):
+            sys.exit(0)
+        # Requests that arrive while the window is being built are answered once it is shown.
+        single_instance.activation_requested.connect(activation_requests.append)
+
+    logger.info("Desktop file name: %s", app.desktopFileName())
     app.setWindowIcon(multi_icon_from_svg(APP_ICON_SVG))
     window = MainWindow()
 
@@ -6728,4 +6970,9 @@ if __name__ == "__main__":
 
     install_excepthook(show_error, log_path)
     window.show()
+    if single_instance is not None:
+        single_instance.activation_requested.disconnect(activation_requests.append)
+        single_instance.activation_requested.connect(window.bring_to_front)
+        for token in activation_requests:
+            window.bring_to_front(token)
     sys.exit(app.exec())

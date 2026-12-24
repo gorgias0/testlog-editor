@@ -83,6 +83,26 @@ def export_note_images(note_text, images_dir, export_path):
     return IMAGE_REFERENCE_PATTERN.sub(relink, note_text)
 
 
+def read_testlog_raw_note_text(path):
+    """The exact stored text of note.md, front matter included; None when there is no note.md.
+
+    Unlike read_testlog_note_text this tells a missing file (FileNotFoundError) from one that
+    cannot be read (TestlogArchiveError), which the check for changes made elsewhere needs.
+    """
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if NOTE_ENTRY not in zf.namelist():
+                return None
+            with zf.open(NOTE_ENTRY) as note_file:
+                return note_file.read().decode("utf-8")
+    except FileNotFoundError:
+        raise
+    except (zipfile.BadZipFile, OSError, UnicodeDecodeError, ValueError) as exc:
+        raise TestlogArchiveError(path, str(exc)) from exc
+
+
 def read_testlog_note_text(path):
     try:
         with zipfile.ZipFile(path, "r") as zf:
