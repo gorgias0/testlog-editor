@@ -15,6 +15,7 @@ TestLog Editor is a small desktop Markdown editor built with PySide6. The window
 - `main.py`: application entrypoint and `MainWindow`'s core: setup, menus and toolbar, settings, session, open/save, the disk checks and version history recording
 - `main_theme.py`, `main_preview.py`, `main_tree_actions.py`: mixins of `MainWindow` (classes that only hold methods; `self` is the window): colours and styling (`ThemeMixin`), preview and export (`PreviewMixin`), sidebar tree actions (`TreeActionsMixin`). Put new code for those areas there
 - `editor.py`: the `Editor` widget (typing behaviour, smart Enter/Tab, image paste); `markdown_highlighter.py`: its syntax highlighting
+- `qt_translations.py`: loads Qt's own Swedish texts (the editor's right-click menu, standard dialog buttons); `MainWindow` calls `install_qt_translation` at startup and in `_set_language`. The app's own texts are in `translations.py`
 - `preview_support.py`: preview helpers without Qt WebEngine (JavaScript bridge, UTF-16 offsets, bare-URL linkifier)
 - `sidebar_widgets.py`, `recent_files_switcher.py`, `fulltext_search_dialog.py`: the tree row painter and tags field, the recent-files switcher, and full-text search
 - `styles.py`: HTML/CSS used by the preview pane
