@@ -349,6 +349,9 @@ class ThemeMixin:
                 font-size: 15px;
                 font-weight: 600;
             }}
+            QWidget#noteHeader QStackedWidget, QWidget#noteHeader QWidget#tagChips {{
+                background: transparent;
+            }}
             QWidget#noteHeader QToolButton#tagChip {{
                 background: {palette["chip_bg"]};
                 color: {palette["chip_text"]};
@@ -394,6 +397,15 @@ class ThemeMixin:
             QWidget#sidebar QPushButton:hover, QWidget#sidebar QToolButton:hover {{
                 background: {palette["chrome_hover"]};
             }}
+            QWidget#sidebar QToolButton#sortButton {{
+                min-height: 0;
+                padding-right: 20px;
+            }}
+            QWidget#sidebar QToolButton#sortButton::menu-indicator {{
+                subcontrol-origin: padding;
+                subcontrol-position: right center;
+                right: 6px;
+            }}
             QWidget#sidebar QPushButton#newNoteButton {{
                 background: {palette["accent"]};
                 color: {palette["accent_text"]};
@@ -423,6 +435,16 @@ class ThemeMixin:
             {self._editor_scrollbar_stylesheet()}
             """
         )
+        if hasattr(self, "btn_sort"):
+            # A tool button (the sort menu) and push buttons size differently under the same
+            # style sheet; give the sidebar's button row one height.
+            row = (self.btn_new_file, self.btn_new_folder, self.btn_sort)
+            for button in row:
+                button.setMinimumHeight(0)
+                button.setMaximumHeight(16777215)
+            height = max(button.sizeHint().height() for button in row[:2])
+            for button in row:
+                button.setFixedHeight(height)
         if hasattr(self, "fs_model"):
             self._apply_tree_icons()
         if hasattr(self, "tree"):
