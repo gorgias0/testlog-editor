@@ -181,6 +181,10 @@ class RecentFilesSwitcher(QDialog):
                 "text": "#17202b",
                 "muted_text": "#64748b",
                 "chrome_hover": "#dbeafe",
+                # The light theme's status colours (main_theme.py); apply_theme reads them.
+                "status_doing": "#1a7f37",
+                "status_todo": "#bf8700",
+                "status_done": "#8c959f",
             },
             "light",
         )
