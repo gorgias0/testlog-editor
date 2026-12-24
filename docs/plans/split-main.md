@@ -18,7 +18,7 @@ How to see it working: the full test suite passes unchanged in what it checks (o
 
 - [x] (2026-12-24) Plan written after listing every class and every `MainWindow` method in `main.py` with its line number, the names the tests import or replace on `main`, and the dialog classes the standalone classes use (none).
 - [x] (2026-12-24) Milestone 1: `tests/test_module_names.py` checks the 23 app modules in the repository root plus a planted mistake (24 tests); it passes on the unchanged tree with an empty allow list, and finds a removed `import base64` in a copy of `main.py`.
-- [ ] Milestone 2: move the standalone classes out of `main.py`.
+- [x] (2026-12-24) Milestone 2: `preview_support.py`, `editor.py`, `markdown_highlighter.py`, `sidebar_widgets.py`, `recent_files_switcher.py`, `fulltext_search_dialog.py`; `main.py` 7,139 → 5,043 lines. Moved with a scratch script that cuts whole definitions using `ast` and writes only the imports each module uses (`/tmp/claude-1000/s/556679989445/scratchpad/split/mover.py`; not committed). Test imports changed to the new modules. One non-move change: `is_inside_folder` (see `Decision Log`). Offscreen smoke run of note open, recent switcher, full-text search, Split view and save. 347 passed.
 - [ ] Milestone 3: move three areas of `MainWindow` into mixin modules.
 - [ ] Milestone 4: documentation, packaged build check, optional independent review, retrospective.
 
@@ -33,7 +33,16 @@ How to see it working: the full test suite passes unchanged in what it checks (o
 - Observation (while planning): no linter (pyflakes, ruff, flake8) is installed, and adding one would add a dependency. Python's standard library module `symtable` can list, for each function, the global names it uses, which is enough to find names a module uses but never defines or imports.
 
 
+- Observation (Milestone 2): the recent-files switcher crashes the first time it opens, on `main` too (not caused by this work). `RecentFilesSwitcher.__init__` calls `apply_theme` with a small built-in palette that lacks `status_todo`, `status_doing` and `status_done`, which `apply_theme` reads since the UI refresh (commit 73d15a9, "Refresh the theme, sidebar, tree and status bar"). Left unfixed here (pure moves only); to be fixed on its own branch.
+  Evidence: `KeyError: 'status_todo'` from `RecentFilesSwitcher.apply_theme`, the same in a worktree of `main`.
+- Observation (Milestone 2): the automatic import cleanup also dropped names `main.py` imported but never used before this work (`QIntValidator`, `QStatusBar`, `icon_from_svg`, `QDate`, `QTime` and others). Harmless; the name check and the tests confirm nothing needs them.
+
+
 ## Decision Log
+
+- Decision (Milestone 2): `MainWindow._is_inside_folder`, a static path check, becomes a plain function `is_inside_folder` in `testlog_utils.py` (with a unit test); the static method stays as a one-line wrapper so `MainWindow` keeps the same methods.
+  Rationale: `RecentFilesSwitcher` called `MainWindow._is_inside_folder(...)` by name, so moving it as it was would have needed `import main` in the new module, a circular import. This is the only change in Milestone 2 that is not a pure move.
+  Date/Author: 2026-12-24 / Claude.
 
 - Decision: move code without changing it. Each step cuts a whole class or a whole group of methods and pastes it into a new module, then adds the imports that module needs. No renames, no reformatting, no "while I am here" fixes.
   Rationale: a pure move can be checked mechanically (the new module defines the same names, and `MainWindow` still has the same methods). Mixing in other changes would make both the review and any later bug hunt much harder. Fixes found along the way are written down under `Surprises & Discoveries` for a later branch.

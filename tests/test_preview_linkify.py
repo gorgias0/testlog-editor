@@ -2,7 +2,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from main import PreviewBareUrlLinkifier, WINDOWS_DRIVE_PATH_PATTERN
+from preview_support import PreviewBareUrlLinkifier, WINDOWS_DRIVE_PATH_PATTERN
 
 
 def _linkify(html):

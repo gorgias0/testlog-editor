@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTime
 from PySide6.QtGui import QKeyEvent, QTextCursor
 from PySide6.QtWidgets import QApplication
 
-from main import Editor
+from editor import Editor
 
 
 def _app():
@@ -297,7 +297,7 @@ def test_tab_on_line_starting_with_decimal_or_date_only_indents():
 
 
 def _set_cursor(editor, python_index):
-    from main import utf16_length
+    from preview_support import utf16_length
 
     cursor = editor.textCursor()
     cursor.setPosition(utf16_length(editor.toPlainText()[:python_index]))
@@ -346,7 +346,7 @@ def test_smart_enter_on_whitespace_only_line_keeps_the_line():
 
 def test_link_lookup_after_emoji_does_not_return_next_line_link():
     editor = _editor_with_cursor_at_end("😀" * 20 + " x\n[l](http://z)")
-    from main import utf16_length
+    from preview_support import utf16_length
 
     position = utf16_length("😀" * 20 + " ")
 
@@ -384,7 +384,7 @@ def test_code_block_auto_expands_after_emoji():
 def test_highlighter_closes_fence_only_on_matching_fence():
     from PySide6.QtGui import QTextDocument
 
-    from main import MarkdownHighlighter
+    from markdown_highlighter import MarkdownHighlighter
 
     _app()
     document = QTextDocument()
@@ -400,7 +400,7 @@ def test_highlighter_stays_fast_on_long_lines_with_unmatched_markers():
 
     from PySide6.QtGui import QTextDocument
 
-    from main import MarkdownHighlighter
+    from markdown_highlighter import MarkdownHighlighter
 
     _app()
     document = QTextDocument()
@@ -475,7 +475,7 @@ def test_tab_and_shift_tab_keep_the_cursor_in_the_text():
 def test_bold_markers_keep_the_marker_colour():
     from PySide6.QtGui import QTextDocument
 
-    from main import MarkdownHighlighter
+    from markdown_highlighter import MarkdownHighlighter
 
     _app()
     document = QTextDocument()
