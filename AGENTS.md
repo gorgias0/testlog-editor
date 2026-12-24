@@ -145,6 +145,7 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 ## Notes For Future Agents
 
 - Check the current git diff before editing; this repo may have local work in progress.
+- Always work on a branch, never commit directly to `main`. Before the first edit, create a branch from `main` named after the kind of change (`feature/<name>`, `fix/<name>`, `refactor/<name>`, as the existing branches do), and commit there. Merging into `main` is the user's decision.
 - Avoid deleting user files in the chosen workspace during testing.
 - If you add dependencies or commands, update both this file and `README.md`.
 - If you add dependencies make sure to update requirements.txt and testlog.spec if needed.
