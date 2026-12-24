@@ -235,3 +235,16 @@ def test_is_inside_folder():
     assert is_inside_folder(folder, folder)
     assert not is_inside_folder(os.path.abspath("wsx"), folder)
     assert not is_inside_folder(os.path.abspath("other"), folder)
+
+
+def test_default_note_name_uses_date_time_and_skips_taken_names(tmp_path):
+    from datetime import datetime
+    from testlog_utils import default_note_name, is_valid_item_name
+
+    now = datetime(2026, 12, 24, 9, 5)
+    assert default_note_name(str(tmp_path), now) == "2026-12-24 09.05"
+    (tmp_path / "2026-12-24 09.05.testlog").write_text("")
+    assert default_note_name(str(tmp_path), now) == "2026-12-24 09.05 (2)"
+    (tmp_path / "2026-12-24 09.05 (2).testlog").write_text("")
+    assert default_note_name(str(tmp_path), now) == "2026-12-24 09.05 (3)"
+    assert is_valid_item_name(default_note_name(str(tmp_path), now))
