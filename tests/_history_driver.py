@@ -29,22 +29,7 @@ import main  # noqa: E402
 from note_history import MAX_VERSIONS, read_versions_from_archive, read_versions_from_dir, same_body  # noqa: E402
 from testlog_archive import read_testlog_raw_note_text, write_testlog_archive  # noqa: E402
 
-
-# Code moves between modules (docs/plans/split-main.md): a name replaced only on main would not
-# reach a method that now lives in a mixin module, so replace it wherever the app has it.
-APP_MODULES = ("main", "main_theme", "main_preview", "main_tree_actions")
-
-
-def patch_app_modules(name, value):
-    import importlib
-    import importlib.util
-
-    for module_name in APP_MODULES:
-        if module_name not in sys.modules and importlib.util.find_spec(module_name) is None:
-            continue
-        module = importlib.import_module(module_name)
-        if hasattr(module, name):
-            setattr(module, name, value)
+from _driver_support import patch_app_modules  # noqa: E402
 
 WORKSPACE = os.path.join(SCRATCH, "ws")
 os.makedirs(WORKSPACE, exist_ok=True)

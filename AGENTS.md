@@ -107,7 +107,7 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 
 ## Look and Theme
 
-- Colours come from `MainWindow._theme_palette()` (one dictionary for light, one for dark); `_apply_theme()` builds the window style sheet from it and restyles the toolbar, tree icons, status dots and status pill. Add new colours as palette keys in both dictionaries rather than hard-coding them.
+- Colours come from `MainWindow._theme_palette()` (in `main_theme.py`, like `_apply_theme()`; one dictionary for light, one for dark); `_apply_theme()` builds the window style sheet from it and restyles the toolbar, tree icons, status dots and status pill. Add new colours as palette keys in both dictionaries rather than hard-coding them.
 - The Text Tool and Diff windows style themselves in their own `apply_theme(palette)`, which `_apply_theme()` calls when the theme changes; they use the same palette keys.
 - Tree and toolbar icons are SVG templates in `icons.py` with a `{stroke}` (and for pins `{accent}`) placeholder, rendered by `themed_icon()` and re-rendered by `_apply_theme()` so they follow the theme.
 - The note header above the editor holds `status_combo` (styled as a pill by `_style_status_pill`) and `tags_edit` (behind tag chips in `tags_stack`); `_refresh_note_header()` follows `windowTitleChanged`, so code that changes the open file should keep updating the window title.
@@ -124,7 +124,7 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 ## Disk Changes
 
 - The open note is never overwritten when someone else changed it on disk (another window, a sync tool, another program). `MainWindow._disk_baseline` (a `note_disk_guard.DiskBaseline`: file signature plus the stored note text) is set by `open_testlog` and `_write_testlog`, and `_write_testlog` checks it with `check_note_on_disk` before every write of the open note. A changed file goes to `_resolve_disk_conflict`, which asks; every answer keeps both versions (one of them as `<name> (changed elsewhere <date time>).testlog` next to the note). Never add an "overwrite" answer, and never store the refreshed baseline unless the state is `UNCHANGED`: that would let the next save overwrite the other version unasked.
-- `tests/test_disk_conflicts.py` runs these scenarios against a real `MainWindow` in a separate process (`tests/_disk_conflict_driver.py`, scratch settings via a patched `main.QSettings`); add a scenario there when changing any save, open, rename or move path of the open note.
+- `tests/test_disk_conflicts.py` runs these scenarios against a real `MainWindow` in a separate process (`tests/_disk_conflict_driver.py`, scratch settings through `patch_app_modules("QSettings", ...)`); add a scenario there when changing any save, open, rename or move path of the open note.
 - Code that writes the open note must go through `_write_testlog` (or set `_disk_baseline` itself). Renames and moves need nothing: the check compares text, not just modification time.
 - `note_watcher` (`QFileSystemWatcher`) and a check when the window becomes active (`changeEvent`) reload the open note when it has no unsaved changes, and ask at once when it has. Atomic saves replace the file, which ends a watch on Linux, so `_watch_open_note()` re-adds the path; call it wherever `current_file` changes.
 
@@ -164,7 +164,7 @@ There is now a small unit test suite for extracted helper logic, but UI behavior
 - With scratch `XDG_CONFIG_HOME`/`XDG_DATA_HOME`, GNOME Wayland title bars look greyed out (disabled) even for unchanged builds; judge the title bar only with the real settings. A scripted `python main.py` with the user's real settings only brings the user's running window forward; use scratch settings or `--new-instance`. Set `language=en` in scratch settings when a script matches English button texts.
 - Look up tree indexes (`fs_model.index(path)`, `fs_proxy_model.mapFromSource(...)`) again after anything that can change the model, including waiting for file changes; a kept `QModelIndex` goes stale and reads as zero rows or crashes the script.
 - PySide6 ignores replacing `QMenu.exec` on the class; to script context menus, replace `QMenu` with a subclass that overrides `exec`, in the module whose code opens the menu (the tree menus are in `main_tree_actions.py`).
-- Replacing a name on a module (`main.QMessageBox = ...`) only reaches code in that module. The test drivers replace dialogs, `QSettings` and archive functions with `patch_app_modules(name, value)`, which sets them on `main` and every mixin module; do the same in throwaway scripts.
+- Replacing a name on a module (`main.QMessageBox = ...`) only reaches code in that module. The test drivers replace dialogs, `QSettings` and archive functions with `patch_app_modules(name, value)` from `tests/_driver_support.py` (call it after `import main`): it sets the name on every loaded app module that imported it, so new modules are covered without a list. Do the same in throwaway scripts.
 
 ## File And State Side Effects
 
