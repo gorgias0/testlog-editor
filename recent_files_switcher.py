@@ -1,4 +1,4 @@
-"""The recent-files switcher (Ctrl+Tab style) and the row painter it uses."""
+"""The recent-files switcher (Ctrl+R): a search box over the window listing recent notes, and the row painter it uses."""
 
 import os
 from pathlib import Path
