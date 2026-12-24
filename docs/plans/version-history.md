@@ -20,7 +20,8 @@ How to see it working: open a note and type a line, wait for "Autosaved", close 
 - [x] (2026-12-24) Milestone 1: `note_history.py` (`stamp_for`, `parse_stamp`, `read_versions_from_dir`/`_archive`, `history_file_names`, `same_body`, `is_big_removal`, `should_record`, `add_version`, `versions_to_keep`, `prune_dir`, `referenced_images`); `write_testlog_archive(..., history_dir=None)` packs `history/` and the images only versions link to; 28 tests in `tests/test_note_history.py`; 288 passed.
 - [x] (2026-12-24) Milestone 2: `MainWindow.history_dir` (set in `_new_session`), `_session_start_stamp` and `_force_history_record` (set in `__init__`), `_history_now`, `_end_history_session` (called by `open_testlog` for a different note, `new_file`, `new_file_in_workspace`), `_record_history_version` (called by `_write_testlog` before the write, undone if the write fails); `write_testlog_archive(..., history_dir=self.history_dir)` for the note and for the "Use the other version" copy. 15 scenarios in `tests/_history_driver.py` / `tests/test_note_history_window.py`, all passing; nine bugs put back one at a time into a copy of the code were each caught. 303 passed.
 - [x] (2026-12-24) Milestone 3: `history_window.py` (`VersionHistoryWindow`, `version_label`, `short_time`), File → Version History… and the note's right-click entry, `show_version_history`, `_refresh_history_window` (after opening a note, a new note, and each save of the open note), `_restore_version` (one undoable edit, forced version, saved at once), `_compare_version`; theme, font and language follow the main window; 16 Swedish strings. 7 more scenarios (22 in the history driver); four bugs put back were each caught. Screenshots in light, dark and Swedish sent to the user. 310 passed.
-- [ ] Milestone 4: documentation, packaged build check from the branch, optional independent review, retrospective.
+- [x] (2026-12-24) Milestone 4: `AGENTS.md` (file list, "Version History" section) and `README.md` updated; the branch's packaged build (1.0.124, built in a scratch folder so the installed app stayed untouched) contains `note_history` and `history_window` and starts cleanly offscreen with scratch settings; retrospective written.
+- [ ] Remaining: the optional independent review (the user's choice), merging into `main` and reinstalling the daily app (the user's decision), and a first real save with the installed build to confirm `history/` entries appear (`python -c` command in `Concrete Steps`).
 
 
 ## Surprises & Discoveries
@@ -72,7 +73,11 @@ How to see it working: open a note and type a line, wait for "Autosaved", close 
 
 ## Outcomes & Retrospective
 
-(Nothing yet; filled in at the end of each milestone.)
+(2026-12-24, after Milestone 4.) Each note now keeps up to ten earlier versions inside its own file. The note as it was before the current session's edits is pinned until the user leaves the note, the versions in between rotate, saves that only change status or tags keep nothing, and a big removal keeps a version at once. The Version History window shows the versions with the differences highlighted, restores one as a single undoable edit, and compares one in the Diff window. 310 tests pass, including 28 unit tests and 22 window scenarios for this feature, and each of the 13 bugs put back into a copy of the code was caught by at least one test.
+
+What changed along the way: the user simplified the thinning (ten versions instead of age-based tiers), then asked for the pinned "before" version; reviewing the plan added three rules (no versions for status/tag saves, the pin surviving a reload, big removals). The screenshots found one real problem the tests did not: the summary said "0 lines differ" when lines had only been added since a version.
+
+Lessons: the plan's decision to store versions inside the zip paid off at once. Rename, move, archive, trash, the closed-note status rewrite and the "Keep mine" copy all kept history without any code, and the scenarios proved it. Screenshots are worth taking even when every test passes: they are the only check on what the window says.
 
 
 ## Context and Orientation
